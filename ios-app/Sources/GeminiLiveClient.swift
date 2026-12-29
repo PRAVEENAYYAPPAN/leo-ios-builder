@@ -815,6 +815,7 @@ final class GeminiLiveClient: ObservableObject {
         webSocket?.cancel(with: .normalClosure, reason: nil)
         webSocket = nil
         audioEngine.pauseForInterruption()
+        IPhoneControlEngine.shared.stopLiveStream()
         localWakeDetector.stop()
         localWakeActive = false
         UIApplication.shared.isIdleTimerDisabled = false
@@ -1263,6 +1264,7 @@ final class GeminiLiveClient: ObservableObject {
         currentUserTurn = ""
         currentModelTurn = ""
         audioEngine.flushPlayback()
+        IPhoneControlEngine.shared.stopLiveStream()
         UIApplication.shared.isIdleTimerDisabled = false
         state = .standby
         userCaption = ""
@@ -1282,6 +1284,7 @@ final class GeminiLiveClient: ObservableObject {
         isVoicePasswordSessionUnlocked = false
         pendingVoiceTurnStartedNewLog = true
         audioEngine.flushPlayback()
+        IPhoneControlEngine.shared.stopLiveStream()
         UIApplication.shared.isIdleTimerDisabled = false
         state = .standby
         userCaption = ""
@@ -1314,6 +1317,7 @@ final class GeminiLiveClient: ObservableObject {
         VoicePrintGuard.shared.resetUtteranceWindow()
         guestNoticeInjected = false
         state = .active
+        IPhoneControlEngine.shared.startAlwaysOnEyes()
         UIApplication.shared.isIdleTimerDisabled = true
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         userCaption = Self.maskSecretPasswordInUi(capturedText)
@@ -1353,6 +1357,7 @@ final class GeminiLiveClient: ObservableObject {
         VoicePrintGuard.shared.resetUtteranceWindow()
         guestNoticeInjected = false
         state = .active
+        IPhoneControlEngine.shared.startAlwaysOnEyes()
         UIApplication.shared.isIdleTimerDisabled = true
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         isExecutingAction = false
@@ -1802,6 +1807,9 @@ final class GeminiLiveClient: ObservableObject {
                    let jsonStr = String(data: jsonData, encoding: .utf8) {
                     Task { try? await ws.send(.string(jsonStr)) }
                 }
+            }
+            if state == .active {
+                IPhoneControlEngine.shared.startAlwaysOnEyes()
             }
             if let queued = pendingPostSetupPrompt {
                 pendingPostSetupPrompt = nil

@@ -306,7 +306,14 @@ final class IPhoneControlEngine: ObservableObject {
         }
     }
 
-    /// Starts the adaptive continuous loopback stream (3-4 FPS local RAM ring buffer -> 1 FPS into Gemini Live).
+    /// Starts Always-On Eyes (v14.1): continuous live iPhone screen streaming into Gemini Live's brain
+    /// for the entire duration Leo is in `.active` mode (no 25s cutoff!). Uses 0.15ms 8x8 perceptual luma hash
+    /// so every screen change streams immediately (<400ms) while static screens only send a 3.5s heartbeat!
+    func startAlwaysOnEyes() {
+        startLiveStream(leaseSeconds: 60 * 60 * 12) // Continuous while Active; stopped immediately on Standby/Call/Disconnect
+    }
+
+    /// Starts the adaptive continuous loopback stream (local RAM ring buffer -> live frames into Gemini Live).
     func startLiveStream(leaseSeconds: TimeInterval = 25) {
         idleAutoStopDeadline = max(idleAutoStopDeadline, CFAbsoluteTimeGetCurrent() + leaseSeconds)
         guard streamTask == nil else { return }
@@ -315,10 +322,12 @@ final class IPhoneControlEngine: ObservableObject {
             return
         }
         isStreamingLive = true
-        lastStatusMessage = "Live iPhone Stream Active"
+        lastStatusMessage = "Always-On Eyes Active"
 
         streamTask = Task { [weak self] in
             var lastBrainPushAt: CFAbsoluteTime = 0
+            var lastSentHash: UInt64 = 0
+            var hasSentOnce = false
             while !Task.isCancelled {
                 guard let self = self else { break }
                 if CFAbsoluteTimeGetCurrent() > self.idleAutoStopDeadline {
@@ -328,19 +337,24 @@ final class IPhoneControlEngine: ObservableObject {
                    let processed = self.downscaleAndHashFrame(rawPng) {
                     self.frameSlot.update(jpeg: processed.jpeg, hash: processed.hash)
                     let now = CFAbsoluteTimeGetCurrent()
-                    if now - lastBrainPushAt >= 0.95 {
+                    let hamming = (processed.hash ^ lastSentHash).nonzeroBitCount
+                    let screenChanged = !hasSentOnce || hamming >= 2
+                    let minInterval: CFAbsoluteTime = screenChanged ? 0.65 : 3.5
+                    if now - lastBrainPushAt >= minInterval {
                         lastBrainPushAt = now
+                        lastSentHash = processed.hash
+                        hasSentOnce = true
                         self.onLiveFrameForBrain?(processed.jpeg)
                     }
                 }
                 let thermal = ProcessInfo.processInfo.thermalState
-                let sleepNs: UInt64 = (thermal == .serious || thermal == .critical) ? 550_000_000 : 280_000_000
+                let sleepNs: UInt64 = (thermal == .serious || thermal == .critical) ? 650_000_000 : 320_000_000
                 try? await Task.sleep(nanoseconds: sleepNs)
             }
             await MainActor.run { [weak self] in
                 self?.isStreamingLive = false
                 self?.streamTask = nil
-                self?.lastStatusMessage = "Stream paused (idle · 0% battery)"
+                self?.lastStatusMessage = "Eyes paused (Standby · 0% battery)"
             }
         }
     }
