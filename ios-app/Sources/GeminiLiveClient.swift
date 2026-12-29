@@ -731,8 +731,10 @@ final class GeminiLiveClient: ObservableObject {
             return
         }
         intentionalDisconnect = false
-        if state == .disconnected || state == .standby {
-            startActive()
+        if state == .standby {
+            wakeFromStandby(sendGreetingPrompt: false)
+        } else if state == .disconnected {
+            Task { await connect(initialMode: .active, autoGreet: false) }
         }
     }
 
@@ -838,7 +840,11 @@ final class GeminiLiveClient: ObservableObject {
             self.prewarm()
             self.audioEngine.ensureEngineRunningAfterInterruption()
             if shouldRestoreActive && UIApplication.shared.applicationState == .active {
-                self.startActive()
+                if self.state == .standby {
+                    self.wakeFromStandby(sendGreetingPrompt: false)
+                } else {
+                    await self.connect(initialMode: .active, autoGreet: false)
+                }
                 return
             }
             if self.state == .standby {
