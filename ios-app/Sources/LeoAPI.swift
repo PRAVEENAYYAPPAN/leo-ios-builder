@@ -265,7 +265,7 @@ final class LeoAPI {
         let config = URLSessionConfiguration.default
         config.httpCookieStorage = HTTPCookieStorage.shared
         config.httpShouldSetCookies = true
-        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForRequest = 45
         return URLSession(configuration: config)
     }()
 

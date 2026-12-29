@@ -71,6 +71,7 @@ final class LeoAudioEngine {
     private(set) var underrunCount: Int = 0
     private(set) var interruptionCount: Int = 0
     private(set) var lastMicSentTimestamp: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()
+    private(set) var lastRawInputBufferAt: CFAbsoluteTime = 0
 
     var isHardwareEngineRunning: Bool {
         return isRunning && engine.isRunning
@@ -267,7 +268,9 @@ final class LeoAudioEngine {
 
         // Pass format: nil so CoreAudio ALWAYS binds to inputNode's exact live AUVoiceIO bus format without format-mismatch traps!
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
-            guard let self = self, !self.isMuted else { return }
+            guard let self = self else { return }
+            self.lastRawInputBufferAt = CFAbsoluteTimeGetCurrent()
+            guard !self.isMuted else { return }
             let bufFmt = buffer.format
             guard bufFmt.sampleRate > 0, bufFmt.channelCount > 0 else { return }
             if self.captureConverter == nil ||
@@ -579,8 +582,77 @@ final class LeoAudioEngine {
         captureAccumulator.removeAll(keepingCapacity: true)
     }
 
+    /// Schedules a tiny 20ms silent PCM frame on playerNode right after graph start so iOS immediately
+    /// grants active background `.audio` execution after a cellular/CallKit phone call ends!
+    private func scheduleSilentBackgroundKeepAlivePulse() {
+        guard let fmt = self.playbackFormat else { return }
+        let frames = AVAudioFrameCount(max(256, Int(fmt.sampleRate * 0.02)))
+        guard let silentBuf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: frames) else { return }
+        silentBuf.frameLength = frames
+        if let ch = silentBuf.floatChannelData {
+            for c in 0..<Int(fmt.channelCount) {
+                memset(ch[c], 0, Int(frames) * MemoryLayout<Float>.size)
+            }
+        }
+        if !playerNode.isPlaying {
+            playerNode.play()
+        }
+        playerNode.scheduleBuffer(silentBuf, completionHandler: nil)
+    }
+
+    /// Unconditional hard restart after iOS CallKit / Phone Call / YouTube interruption (v12.2):
+    /// Fixes zombie `engine.isRunning == true` with a dead `inputNode` mic tap!
+    /// Explicitly tears down + resets AVAudioEngine, retries `AVAudioSession.setActive(true)` up to 5x
+    /// while CallKit releases hardware mic, rebuilds the VPIO graph, sends a 20ms silent background pulse,
+    /// and verifies real hardware mic buffers are actually flowing!
+    func hardRestartAfterInterruption() async -> Bool {
+        guard isRunning else { return false }
+        for attempt in 0..<5 {
+            let attemptStartedAt = CFAbsoluteTimeGetCurrent()
+            let started: Bool = await withCheckedContinuation { cont in
+                audioQueue.async { [weak self] in
+                    guard let self = self, self.isRunning else {
+                        cont.resume(returning: false)
+                        return
+                    }
+                    self.engineLifecycleLock.lock()
+                    defer { self.engineLifecycleLock.unlock() }
+                    self.prebufferQueue.removeAll()
+                    self.prebufferedFrames = 0
+                    self.scheduledBuffersCount = 0
+                    self.isTurnStreaming = false
+                    self.captureAccumulator.removeAll(keepingCapacity: true)
+                    self.engine.inputNode.removeTap(onBus: 0)
+                    self.playerNode.stop()
+                    if self.engine.isRunning {
+                        self.engine.stop()
+                    }
+                    self.engine.reset()
+                    do {
+                        try self.buildAndStartGraph()
+                        self.scheduleSilentBackgroundKeepAlivePulse()
+                        cont.resume(returning: true)
+                    } catch {
+                        cont.resume(returning: false)
+                    }
+                }
+            }
+            if started {
+                // Verify real hardware mic frames actually arrive (proves tap is NOT a zombie!)
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                if self.lastRawInputBufferAt >= attemptStartedAt {
+                    return true
+                }
+            }
+            let waitNs: UInt64 = attempt < 2 ? 400_000_000 : 750_000_000
+            try? await Task.sleep(nanoseconds: waitNs)
+        }
+        return engine.isRunning
+    }
+
     func ensureEngineRunningAfterInterruption() {
         guard isRunning else { return }
+        let micStale = (CFAbsoluteTimeGetCurrent() - lastRawInputBufferAt) > 2.5
         audioQueue.async { [weak self] in
             guard let self = self, self.isRunning else { return }
             let session = AVAudioSession.sharedInstance()
@@ -590,8 +662,13 @@ final class LeoAudioEngine {
                 options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP]
             )
             try? session.setActive(true, options: [])
-            if !self.engine.isRunning {
+            if !self.engine.isRunning || micStale {
+                self.engine.inputNode.removeTap(onBus: 0)
+                self.playerNode.stop()
+                if self.engine.isRunning { self.engine.stop() }
+                self.engine.reset()
                 try? self.buildAndStartGraph()
+                self.scheduleSilentBackgroundKeepAlivePulse()
             } else {
                 self.routeToSpeakerIfNoHeadphones()
                 if !self.playerNode.isPlaying {

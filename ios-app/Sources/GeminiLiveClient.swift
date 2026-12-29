@@ -117,6 +117,7 @@ final class GeminiLiveClient: ObservableObject {
     private let localWakeDetector = LocalWakeWordDetector()
     private let callObserverBridge = LeoCallObserverBridge()
     private var wasActiveBeforeInterruption = false
+    private var postCallRecoveryTask: Task<Void, Never>?
     private var localWakeActive = false
     private var webSocket: URLSessionWebSocketTask?
     private let wsSession: URLSession = {
@@ -794,9 +795,11 @@ final class GeminiLiveClient: ObservableObject {
     /// remembers `wasActiveBeforeInterruption` so Leo automatically restores exact state when call/video ends!
     private func handleAudioInterruptionBegan() {
         guard state == .active || state == .standby || state == .connecting else { return }
-        if !pausedByInterruption {
-            wasActiveBeforeInterruption = (state == .active)
+        if state == .active {
+            wasActiveBeforeInterruption = true
         }
+        postCallRecoveryTask?.cancel()
+        postCallRecoveryTask = nil
         pausedByInterruption = true
         reconnectAttempts = 0
         flushPendingTurnsToMemory()
@@ -826,39 +829,78 @@ final class GeminiLiveClient: ObservableObject {
     private func handleAudioInterruptionEnded() {
         guard !intentionalDisconnect else { return }
         guard !callObserverBridge.hasActiveCall else { return }
+        // Fence duplicate CallKit + AVAudioSession.ended notifications so we never clobber `wasActiveBeforeInterruption`!
+        guard postCallRecoveryTask == nil else { return }
         interruptionRecoveryTask?.cancel()
         interruptionRecoveryTask = nil
         let shouldRestoreActive = wasActiveBeforeInterruption
-        wasActiveBeforeInterruption = false
         pausedByInterruption = false
         reconnectAttempts = 0
-        statusNote = ""
-        Task { @MainActor [weak self] in
-            // Give iOS CallKit / mediaserverd 350ms to release hardware mic & speaker routing cleanly
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            guard let self = self, !self.intentionalDisconnect, !self.pausedByInterruption, !self.callObserverBridge.hasActiveCall else { return }
+        statusNote = "Restoring audio after call..."
+
+        let bgTaskId = UIApplication.shared.beginBackgroundTask(withName: "LeoPostCallRecovery") {
+            // System background grace window expiring
+        }
+
+        postCallRecoveryTask = Task { @MainActor [weak self] in
+            defer {
+                if let s = self {
+                    s.postCallRecoveryTask = nil
+                }
+                if bgTaskId != .invalid {
+                    UIApplication.shared.endBackgroundTask(bgTaskId)
+                }
+            }
+            // Give iOS CallKit / mediaserverd 650ms to fully release cellular mic & speaker routing
+            try? await Task.sleep(nanoseconds: 650_000_000)
+            guard let self = self,
+                  !self.intentionalDisconnect,
+                  !self.pausedByInterruption,
+                  !self.callObserverBridge.hasActiveCall else { return }
+
             self.prewarm()
-            self.audioEngine.ensureEngineRunningAfterInterruption()
-            if shouldRestoreActive && UIApplication.shared.applicationState == .active {
-                if self.state == .standby {
+            // Hard-restart AVAudioEngine unconditionally (fixes zombie engine.isRunning with dead mic tap!)
+            let micAlive = await self.audioEngine.hardRestartAfterInterruption()
+            guard !self.intentionalDisconnect, !self.pausedByInterruption, !self.callObserverBridge.hasActiveCall else { return }
+
+            self.wasActiveBeforeInterruption = false
+            self.statusNote = ""
+
+            if shouldRestoreActive {
+                // Restore LIVE Active mode IMMEDIATELY — even in background (after hanging up Apple Phone app)!
+                self.localWakeDetector.stop()
+                self.localWakeActive = false
+                self.audioEngine.localWakeOnlyMode = false
+                self.resumptionHandle = nil
+                self.reconnectAttempts = 0
+                if self.hasLiveWebSocket {
                     self.wakeFromStandby(sendGreetingPrompt: false)
                 } else {
                     await self.connect(initialMode: .active, autoGreet: false)
                 }
+                if !micAlive {
+                    _ = await self.audioEngine.hardRestartAfterInterruption()
+                }
                 return
             }
-            if self.state == .standby {
-                for attempt in 0..<6 {
-                    if self.state != .standby || self.intentionalDisconnect || self.pausedByInterruption { break }
-                    self.audioEngine.ensureEngineRunningAfterInterruption()
-                    await self.activateLocalWakeGate()
-                    if self.localWakeDetector.isListening { break }
-                    let retryNs: UInt64 = attempt < 2 ? 750_000_000 : 1_500_000_000
-                    try? await Task.sleep(nanoseconds: retryNs)
+
+            // Standby recovery: force-restart SFSpeechRecognizer fresh so 1st "Leo" call wakes instantaneously!
+            self.localWakeDetector.stop()
+            self.localWakeActive = false
+            self.state = .standby
+            for attempt in 0..<6 {
+                if self.state != .standby || self.intentionalDisconnect || self.pausedByInterruption || self.callObserverBridge.hasActiveCall { break }
+                if attempt > 0 {
+                    _ = await self.audioEngine.hardRestartAfterInterruption()
                 }
+                await self.activateLocalWakeGate()
+                if self.localWakeDetector.isListening { break }
+                let retryNs: UInt64 = attempt < 2 ? 700_000_000 : 1_400_000_000
+                try? await Task.sleep(nanoseconds: retryNs)
             }
-            if !self.hasLiveWebSocket && self.state != .disconnected && !self.pausedByInterruption {
-                await self.connect(initialMode: shouldRestoreActive ? .active : .standby, autoGreet: false)
+            if !self.hasLiveWebSocket && self.state != .disconnected && !self.pausedByInterruption && !self.callObserverBridge.hasActiveCall {
+                self.resumptionHandle = nil
+                await self.connect(initialMode: .standby, autoGreet: false)
             }
         }
     }
