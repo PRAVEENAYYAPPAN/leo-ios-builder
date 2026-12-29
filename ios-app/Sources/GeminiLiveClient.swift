@@ -1428,6 +1428,7 @@ final class GeminiLiveClient: ObservableObject {
                 applyCloudHotOtaConfig(rc)
             }
             let modelName = usingFallbackModel ? bundle.fallbackModel : bundle.model
+            NSLog("LEOTRACE model %@", modelName)
 
             guard let encodedToken = bundle.authToken.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
                   let url = URL(string: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained?access_token=\(encodedToken)") else {
@@ -1830,6 +1831,10 @@ final class GeminiLiveClient: ObservableObject {
 
         if let toolCall = json["toolCall"] as? [String: Any],
            let calls = toolCall["functionCalls"] as? [[String: Any]] {
+            let summary = calls.map { c in
+                "\(c["name"] ?? "?"):\((c["args"] as? [String: Any])?["action"] ?? "")"
+            }.joined(separator: ",")
+            NSLog("LEOTRACE received %@ state=%@", summary, String(describing: state))
             guard state != .standby else { return }
             // Non-blocking detached execution (v7.4.2): NEVER block receiveLoop or stall 24kHz voice playback while tools run in background!
             Task { @MainActor [weak self] in
@@ -2512,18 +2517,28 @@ final class GeminiLiveClient: ObservableObject {
                 ]
                 let clickHere = (act == "click_cursor" || act == "double_click_cursor" || act == "long_press_cursor") && tgt.isEmpty
                 if act == "inspect_screen" || act == "status" || act == "stop_stream" {
-                    if let frameB64 = await IPhoneControlEngine.shared.captureFreshJpegBase64() {
+                    NSLog("LEOTRACE before captureFreshJpegBase64 act=%@", act)
+                    let frameB64 = await IPhoneControlEngine.shared.captureFreshJpegBase64()
+                    NSLog("LEOTRACE after captureFreshJpegBase64 bytes=%d", frameB64?.count ?? 0)
+                    if let frameB64 = frameB64 {
                         args["standalone_frame_base64"] = frameB64
                     }
                 } else if (act == "launch_app" && !tgt.isEmpty) || directZeroLaptopActions.contains(act) || clickHere {
                     if IPhoneControlEngine.shared.hasPairingFile {
+                        NSLog("LEOTRACE before checkVPNStatus act=%@", act)
                         let vpnOk = await IPhoneControlEngine.shared.checkVPNStatus()
+                        NSLog("LEOTRACE after checkVPNStatus ok=%@", vpnOk ? "true" : "false")
                         if vpnOk {
+                            NSLog("LEOTRACE before executeVoiceAction act=%@ tgt=%@", act, tgt)
                             let localRes = await IPhoneControlEngine.shared.executeVoiceAction(action: act, target: tgt, text: txt)
+                            NSLog("LEOTRACE after executeVoiceAction ok=%@", ((localRes["ok"] as? Bool) == true) ? "true" : "false")
                             if (localRes["ok"] as? Bool) == true {
                                 let settleNs: UInt64 = (act == "launch_app") ? 420_000_000 : 220_000_000
                                 try? await Task.sleep(nanoseconds: settleNs)
-                                if let postFrame = await IPhoneControlEngine.shared.captureFreshJpegBase64() {
+                                NSLog("LEOTRACE before post-captureFreshJpegBase64 act=%@", act)
+                                let postFrame = await IPhoneControlEngine.shared.captureFreshJpegBase64()
+                                NSLog("LEOTRACE after post-captureFreshJpegBase64 bytes=%d", postFrame?.count ?? 0)
+                                if let postFrame = postFrame {
                                     args["standalone_frame_base64"] = postFrame
                                     args["standalone_already_executed"] = true
                                 } else if act == "lock_screen" || act == "lock" || act == "volume_up" || act == "volume_down" || act == "mute" {
@@ -2541,13 +2556,19 @@ final class GeminiLiveClient: ObservableObject {
                 let txt = args["text"] as? String
                 // Try on-device loopback first if LocalDevVPN is ON; otherwise automatically route through Render -> Windows Wi-Fi Bridge (Leo.exe)!
                 var res: [String: Any]
+                NSLog("LEOTRACE control_iphone before checkVPNStatus act=%@", act)
                 let vpnReady = IPhoneControlEngine.shared.hasPairingFile
                     ? await IPhoneControlEngine.shared.checkVPNStatus()
                     : false
+                NSLog("LEOTRACE control_iphone after checkVPNStatus ok=%@", vpnReady ? "true" : "false")
                 if vpnReady {
+                    NSLog("LEOTRACE control_iphone before executeVoiceAction act=%@", act)
                     res = await IPhoneControlEngine.shared.executeVoiceAction(action: act, target: tgt, text: txt)
+                    NSLog("LEOTRACE control_iphone after executeVoiceAction ok=%@", ((res["ok"] as? Bool) == true) ? "true" : "false")
                 } else {
+                    NSLog("LEOTRACE control_iphone before executeTool act=%@", act)
                     res = await LeoAPI.shared.executeTool(name: "control_iphone", args: args)
+                    NSLog("LEOTRACE control_iphone after executeTool ok=%@", ((res["ok"] as? Bool) != false) ? "true" : "false")
                 }
                 let okFlag = (res["ok"] as? Bool) != false
                 completeActionStep(
@@ -2559,7 +2580,12 @@ final class GeminiLiveClient: ObservableObject {
                 var respDict = res
                 respDict["scheduling"] = "WHEN_IDLE"
                 let immediatePayload: [String: Any] = ["toolResponse": ["functionResponses": [["id": id, "name": name, "response": respDict]]]]
-                try? await sendJSON(immediatePayload)
+                do {
+                    try await sendJSON(immediatePayload)
+                    NSLog("LEOTRACE sentResponse control_iphone id=%@", id)
+                } catch {
+                    NSLog("LEOTRACE sendResponseErr control_iphone err=%@", error.localizedDescription)
+                }
                 continue
             }
 
@@ -2569,7 +2595,9 @@ final class GeminiLiveClient: ObservableObject {
                 args["client_telemetry"] = collectClientTelemetry()
             }
 
+            NSLog("LEOTRACE before executeTool name=%@ act=%@", name, (args["action"] as? String ?? ""))
             let outcome = await LeoAPI.shared.executeTool(name: name, args: args)
+            NSLog("LEOTRACE after executeTool name=%@ ok=%@", name, ((outcome["ok"] as? Bool) != false) ? "true" : "false")
             let elapsedToolMs = Int((CFAbsoluteTimeGetCurrent() - stepStartedAt) * 1000)
             let toolSucceeded = (outcome["ok"] as? Bool) != false
             let dataDict = outcome["data"] as? [String: Any]
@@ -2683,7 +2711,12 @@ final class GeminiLiveClient: ObservableObject {
             // Stream each completed tool response immediately to Gemini Live so Leo speaks "Done Sir!" the millisecond it finishes!
             lastUserOrToolActivityAt = CFAbsoluteTimeGetCurrent()
             let immediatePayload: [String: Any] = ["toolResponse": ["functionResponses": [singleResp]]]
-            try? await sendJSON(immediatePayload)
+            do {
+                try await sendJSON(immediatePayload)
+                NSLog("LEOTRACE sentResponse %@ id=%@", name, id)
+            } catch {
+                NSLog("LEOTRACE sendResponseErr %@ err=%@", name, error.localizedDescription)
+            }
             let mutatesLocalCache = (name == "add_task" || name == "set_alarm" || name == "complete_task" || name == "reschedule_task" || name == "manage_email" || name == "manage_calendar")
             if mutatesLocalCache {
                 Task { @MainActor [weak self] in
