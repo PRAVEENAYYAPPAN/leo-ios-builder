@@ -1,0 +1,72 @@
+name: Leo
+options:
+  bundleIdPrefix: com.praveen
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  Leo:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.praveen.leo
+        PRODUCT_NAME: Leo
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: "7.5.0"
+        CURRENT_PROJECT_VERSION: "37"
+        SWIFT_VERSION: "5.9"
+        SWIFT_INCLUDE_PATHS: "$(SRCROOT)/Vendor/idevice"
+        HEADER_SEARCH_PATHS: "$(SRCROOT)/Vendor/idevice"
+        LIBRARY_SEARCH_PATHS: "$(SRCROOT)/Vendor/idevice"
+        OTHER_LDFLAGS: "$(inherited) -lidevice_ffi -lc++"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) IDEVICE_FFI_ENABLED"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
+        TARGETED_DEVICE_FAMILY: "1"
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Leo
+        CFBundleShortVersionString: "7.1.0"
+        CFBundleVersion: "31"
+        UIUserInterfaceStyle: Dark
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSMicrophoneUsageDescription: "Leo needs your microphone for live Tanglish voice chat and background standby."
+        NSSpeechRecognitionUsageDescription: "Leo uses on-device speech recognition for instant live transcription."
+        NSContactsUsageDescription: "Leo uses Contacts so you can call or WhatsApp people by name hands-free."
+        NSCameraUsageDescription: "Leo uses your camera when you tap Vision so Leo can enhance and explain what you show."
+        NSLocationWhenInUseUsageDescription: "Leo uses your live GPS location to calculate real-time traffic ETA and remaining kilometers while you travel."
+        NSLocationAlwaysAndWhenInUseUsageDescription: "Leo uses background GPS while navigating so you can ask remaining kilometers and traffic ETA anytime hands-free."
+        NSCalendarsUsageDescription: "Leo uses your Calendar to read and schedule meetings hands-free."
+        NSCalendarsFullAccessUsageDescription: "Leo uses your Calendar to read and schedule meetings hands-free."
+        NSLocalNetworkUsageDescription: "Leo broadcasts Wake-on-LAN Magic Packets over your home Wi-Fi when you ask to power on your laptop."
+        LSApplicationQueriesSchemes:
+          - youtube
+          - whatsapp-consumer
+          - whatsapp-smb
+          - whatsapp
+          - shortcuts
+          - tel
+          - telprompt
+          - comgooglemaps
+          - googlegmail
+          - message
+          - calshow
+          - spotify
+          - music
+          - photos-redirect
+          - clock-alarm
+          - instagram
+          - snapchat
+          - sidestore
+          - altstore
+          - localdevvpn
+        UIBackgroundModes:
+          - audio

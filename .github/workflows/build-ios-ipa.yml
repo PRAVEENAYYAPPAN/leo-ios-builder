@@ -1,0 +1,82 @@
+﻿name: Build Native Leo iOS App (.ipa)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: build-ios-ipa
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache MIT idevice iOS static library (libidevice_ffi.a)
+        id: cache-idevice
+        uses: actions/cache@v4
+        with:
+          path: ios-app/Vendor/idevice
+          key: idevice-b907d78-ios16-arm64-v1
+
+      - name: Build MIT idevice Rust FFI static library (cache miss only)
+        if: steps.cache-idevice.outputs.cache-hit != 'true'
+        run: bash ios-app/scripts/build-idevice.sh
+
+      - name: Install XcodeGen (Prebuilt Universal Binary - 2s)
+        run: |
+          curl -fsSL -o /tmp/xcodegen.zip "https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip"
+          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen_pkg
+          cp /tmp/xcodegen_pkg/xcodegen/bin/xcodegen /usr/local/bin/xcodegen
+          chmod +x /usr/local/bin/xcodegen
+          xcodegen --version
+
+      - name: Generate Xcode project
+        working-directory: ios-app
+        run: xcodegen generate
+
+      - name: Build unsigned iOS Release app
+        working-directory: ios-app
+        run: |
+          xcodebuild \
+            -project Leo.xcodeproj \
+            -scheme Leo \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            clean build
+
+      - name: Package Leo.ipa for SideStore / AltStore
+        working-directory: ios-app
+        run: |
+          mkdir -p Payload
+          cp -r build/Build/Products/Release-iphoneos/Leo.app Payload/
+          zip -qry Leo.ipa Payload
+          ls -lh Leo.ipa
+
+      - name: Upload Leo.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Leo-iOS-IPA
+          path: ios-app/Leo.ipa
+          retention-days: 30
+
+      - name: Publish rolling wireless OTA release (latest-ipa)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload latest-ipa ios-app/Leo.ipa --clobber || \
+          gh release create latest-ipa ios-app/Leo.ipa \
+            --title "Leo Latest Wireless Cloud OTA (.ipa)" \
+            --notes "Rolling wireless OTA build for SideStore / Sideloadly Wi-Fi auto-refresh."
+
