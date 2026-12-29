@@ -25,14 +25,28 @@ fi
 git -C "$SRC" checkout -q "$COMMIT"
 
 cd "$SRC"
+# Inject Leo v13.0 Zero-Laptop On-Device IndigoHID + UniversalHID FFI bridge!
+cp "$ROOT/scripts/leo_hid.rs" "$SRC/ffi/src/leo_hid.rs"
+if ! grep -q "display_stream" "$SRC/ffi/Cargo.toml"; then
+  python3 -c '
+p = "ffi/Cargo.toml"
+s = open(p).read()
+s = s.replace("core_device = ", "display_stream = [\"idevice/display_stream\", \"core_device\"]\ncore_device = ", 1)
+open(p, "w").write(s)
+'
+fi
+if ! grep -q "pub mod leo_hid;" "$SRC/ffi/src/lib.rs"; then
+  printf '\n#[cfg(feature = "display_stream")]\npub mod leo_hid;\n' >> "$SRC/ffi/src/lib.rs"
+fi
+
 export PATH="$(dirname "$(rustup which cargo)"):$PATH"
 export BINDGEN_EXTRA_CLANG_ARGS="--sysroot=$(xcrun --sdk iphoneos --show-sdk-path)"
 export IPHONEOS_DEPLOYMENT_TARGET=16.0
 export CARGO_PROFILE_RELEASE_LTO=false
 export RUSTFLAGS="-C embed-bitcode=no"
 
-FEATURES="ring,obfuscate,core_device,tunnel_tcp_stack,tcp,dvt,installation_proxy,mobile_image_mounter,cryptexd,tss,heartbeat"
-echo "[idevice] Building libidevice_ffi.a (features: $FEATURES)..."
+FEATURES="ring,obfuscate,core_device,display_stream,tunnel_tcp_stack,tcp,dvt,installation_proxy,mobile_image_mounter,cryptexd,tss,heartbeat"
+echo "[idevice] Building libidevice_ffi.a with Zero-Laptop IndigoHID + UniversalHID (features: $FEATURES)..."
 cargo build --release -p idevice-ffi --target aarch64-apple-ios --no-default-features --features "$FEATURES"
 
 mkdir -p "$OUT"

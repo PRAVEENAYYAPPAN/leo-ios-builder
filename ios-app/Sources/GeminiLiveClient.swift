@@ -2495,21 +2495,32 @@ final class GeminiLiveClient: ObservableObject {
                 let act = (args["action"] as? String ?? "inspect_screen").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 let tgt = (args["target"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let txt = args["text"] as? String
-                // 100% STANDALONE ON-DEVICE LOOPBACK PATH (v11.0 — ZERO LAPTOP DEPENDENCY!):
-                // When inspecting iPhone screen or launching apps, capture/launch directly over 10.7.0.1 loopback first!
+                // 100% STANDALONE ZERO-LAPTOP ON-DEVICE LOOPBACK PATH (v13.0 — IndigoHID + UniversalHID + CoreDevice!):
+                let directZeroLaptopActions: Set<String> = [
+                    "lock_screen", "lock", "wake_screen", "unlock_screen", "unlock",
+                    "volume_up", "volume_down", "mute",
+                    "press_home", "swipe_back", "scroll", "swipe_up", "swipe_down", "swipe_left", "swipe_right",
+                    "nudge_cursor", "press_key"
+                ]
+                let clickHere = (act == "click_cursor" || act == "double_click_cursor" || act == "long_press_cursor") && tgt.isEmpty
                 if act == "inspect_screen" || act == "status" || act == "stop_stream" {
                     if let frameB64 = await IPhoneControlEngine.shared.captureFreshJpegBase64() {
                         args["standalone_frame_base64"] = frameB64
                     }
-                } else if act == "launch_app" && !tgt.isEmpty && IPhoneControlEngine.shared.hasPairingFile {
-                    let vpnOk = await IPhoneControlEngine.shared.checkVPNStatus()
-                    if vpnOk {
-                        let localLaunch = await IPhoneControlEngine.shared.executeVoiceAction(action: "launch_app", target: tgt, text: txt)
-                        if (localLaunch["ok"] as? Bool) == true {
-                            try? await Task.sleep(nanoseconds: 420_000_000)
-                            if let postFrame = await IPhoneControlEngine.shared.captureFreshJpegBase64() {
-                                args["standalone_frame_base64"] = postFrame
-                                args["standalone_already_executed"] = true
+                } else if (act == "launch_app" && !tgt.isEmpty) || directZeroLaptopActions.contains(act) || clickHere {
+                    if IPhoneControlEngine.shared.hasPairingFile {
+                        let vpnOk = await IPhoneControlEngine.shared.checkVPNStatus()
+                        if vpnOk {
+                            let localRes = await IPhoneControlEngine.shared.executeVoiceAction(action: act, target: tgt, text: txt)
+                            if (localRes["ok"] as? Bool) == true {
+                                let settleNs: UInt64 = (act == "launch_app") ? 420_000_000 : 220_000_000
+                                try? await Task.sleep(nanoseconds: settleNs)
+                                if let postFrame = await IPhoneControlEngine.shared.captureFreshJpegBase64() {
+                                    args["standalone_frame_base64"] = postFrame
+                                    args["standalone_already_executed"] = true
+                                } else if act == "lock_screen" || act == "lock" || act == "volume_up" || act == "volume_down" || act == "mute" {
+                                    args["standalone_already_executed"] = true
+                                }
                             }
                         }
                     }

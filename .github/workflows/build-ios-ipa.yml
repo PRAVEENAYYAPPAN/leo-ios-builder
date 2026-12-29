@@ -24,7 +24,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ios-app/Vendor/idevice
-          key: idevice-b907d78-ios16-arm64-v1
+          key: idevice-b907d78-ios16-arm64-v2-hid
 
       - name: Build MIT idevice Rust FFI static library (cache miss only)
         if: steps.cache-idevice.outputs.cache-hit != 'true'

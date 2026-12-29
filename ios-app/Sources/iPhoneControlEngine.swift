@@ -145,6 +145,8 @@ final class IPhoneControlEngine: ObservableObject {
 
     let frameSlot = LatestIPhoneFrameSlot()
     var onLiveFrameForBrain: ((Data) -> Void)?
+    var cursorX: Double = 0.5
+    var cursorY: Double = 0.5
 
     private var streamTask: Task<Void, Never>?
     private var idleAutoStopDeadline: CFAbsoluteTime = 0
@@ -396,6 +398,32 @@ final class IPhoneControlEngine: ObservableObject {
             return ["ok": true, "stopped": true]
         }
 
+        // Leo v13.0 — 100% Zero-Laptop On-Device IndigoHID + UniversalHID Engine (Direct over 10.7.0.1!)
+        let directHidActions: Set<String> = [
+            "lock_screen", "lock", "wake_screen", "unlock_screen", "unlock",
+            "volume_up", "volume_down", "mute",
+            "press_home", "swipe_back", "scroll", "swipe_up", "swipe_down", "swipe_left", "swipe_right",
+            "click_cursor", "double_click_cursor", "long_press_cursor", "nudge_cursor", "move_cursor",
+            "type_text", "send_message", "press_key"
+        ]
+        if directHidActions.contains(act) && hasPairingFile {
+            let vpnOk = await checkVPNStatus()
+            if vpnOk {
+                let ok = await executeDirectHidOverLoopback(action: act, target: target, text: text)
+                if ok {
+                    return [
+                        "ok": true,
+                        "action": act,
+                        "target": target,
+                        "cursor_x": cursorX,
+                        "cursor_y": cursorY,
+                        "method": "standalone_on_device_indigohid_10_7_0_1",
+                        "zero_laptop": true
+                    ]
+                }
+            }
+        }
+
         if act == "type_text", let txt = text, !txt.isEmpty {
             UIPasteboard.general.string = txt
         }
@@ -554,10 +582,61 @@ final class IPhoneControlEngine: ObservableObject {
         }
     }
 
+    /// Executes real capacitive touch, swipe, scroll, cursor click, hardware lock/wake, volume, or instant typing
+    /// 100% ON-DEVICE over 10.7.0.1 loopback (ZERO laptop required!).
+    func executeDirectHidOverLoopback(action: String, target: String, text: String?) async -> Bool {
+        let act = action.lowercased()
+        let tgt = target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        // Update on-device cursor coordinates for move_cursor / nudge_cursor
+        if act == "move_cursor" {
+            let parts = tgt.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+            if parts.count == 2 {
+                cursorX = min(0.98, max(0.02, parts[0]))
+                cursorY = min(0.98, max(0.02, parts[1]))
+                return true
+            }
+            return false
+        }
+        if act == "nudge_cursor" {
+            let step = tgt.contains("small") ? 0.04 : (tgt.contains("big") ? 0.18 : 0.10)
+            if tgt.contains("center") { cursorX = 0.5; cursorY = 0.5; return true }
+            if tgt.contains("right") { cursorX = min(0.97, cursorX + step) }
+            if tgt.contains("left") { cursorX = max(0.03, cursorX - step) }
+            if tgt.contains("down") { cursorY = min(0.97, cursorY + step) }
+            if tgt.contains("up") { cursorY = max(0.03, cursorY - step) }
+            return true
+        }
+
+        if (act == "type_text" || act == "send_message"), let txt = text, !txt.isEmpty {
+            UIPasteboard.general.string = txt
+        }
+
+        let cx = cursorX
+        let cy = cursorY
+        let pairingPath = PairingFileStore.shared.pairingFileURL.path
+        return await withCheckedContinuation { continuation in
+            workerQueue.async {
+                #if IDEVICE_FFI_ENABLED
+                let ok = Self.ffiRunDirectHid(
+                    pairingPath: pairingPath,
+                    action: act,
+                    target: tgt,
+                    cursorX: cx,
+                    cursorY: cy,
+                    pressEnter: act == "send_message"
+                )
+                continuation.resume(returning: ok)
+                #else
+                continuation.resume(returning: false)
+                #endif
+            }
+        }
+    }
+
     #if IDEVICE_FFI_ENABLED
-    /// Persistent warm CoreDeviceProxy + RSD + RemoteServer session (v11.0):
-    /// Reuses the live `10.7.0.1` loopback tunnel across screenshots and app launches (~120ms vs 2000ms cold reconnect!),
-    /// automatically tearing down and reconnecting cleanly on any socket blip.
+    /// Persistent warm CoreDeviceProxy + RSD + RemoteServer + IndigoHID + UniversalHID session (v13.0):
+    /// Reuses the live `10.7.0.1` loopback tunnel across screenshots, app launches, touches, swipes, lock/wake & typing!
     private final class WarmLoopbackSession {
         var provider: OpaquePointer?
         var adapter: OpaquePointer?
@@ -565,9 +644,13 @@ final class IPhoneControlEngine: ObservableObject {
         var remoteServer: OpaquePointer?
         var shotClient: OpaquePointer?
         var procClient: OpaquePointer?
+        var indigoClient: OpaquePointer?
+        var uhidClient: OpaquePointer?
         var lastUsedAt: CFAbsoluteTime = 0
 
         func teardown() {
+            if let u = uhidClient { leo_uhid_free(u); uhidClient = nil }
+            if let i = indigoClient { leo_indigo_free(i); indigoClient = nil }
             if let p = procClient { process_control_free(p); procClient = nil }
             if let s = shotClient { screenshot_client_free(s); shotClient = nil }
             if let r = remoteServer { remote_server_free(r); remoteServer = nil }
@@ -758,6 +841,121 @@ final class IPhoneControlEngine: ObservableObject {
             return (true, nil)
         }
         return (false, "App launch over 10.7.0.1 loopback failed after retry")
+    }
+
+    private nonisolated static func ffiRunDirectHid(
+        pairingPath: String,
+        action: String,
+        target: String,
+        cursorX: Double,
+        cursorY: Double,
+        pressEnter: Bool
+    ) -> Bool {
+        for attempt in 0..<2 {
+            if attempt == 1 { warmSession.teardown() }
+            guard ensureWarmLoopbackSession(pairingPath: pairingPath),
+                  let adapterPtr = warmSession.adapter,
+                  let handshakePtr = warmSession.handshake else { continue }
+
+            // Virtual keyboard actions (UniversalHID)
+            if action == "type_text" || action == "send_message" || action == "press_key" {
+                if warmSession.uhidClient == nil {
+                    var uh: OpaquePointer? = nil
+                    if let err = leo_uhid_connect_rsd(adapterPtr, handshakePtr, &uh) {
+                        idevice_error_free(err)
+                        continue
+                    }
+                    warmSession.uhidClient = uh
+                }
+                guard let uhPtr = warmSession.uhidClient else { continue }
+                if action == "press_key" {
+                    let code: UInt16 = target.contains("back") ? 42 : (target.contains("esc") ? 41 : 40)
+                    if let err = leo_uhid_key(uhPtr, code) {
+                        idevice_error_free(err)
+                        continue
+                    }
+                } else {
+                    if let err = leo_uhid_paste(uhPtr, pressEnter) {
+                        idevice_error_free(err)
+                        continue
+                    }
+                }
+                warmSession.lastUsedAt = CFAbsoluteTimeGetCurrent()
+                return true
+            }
+
+            // Touch, Swipe, Scroll, Cursor Click & Hardware Buttons (IndigoHID)
+            if warmSession.indigoClient == nil {
+                var ih: OpaquePointer? = nil
+                if let err = leo_indigo_connect_rsd(adapterPtr, handshakePtr, &ih) {
+                    idevice_error_free(err)
+                    continue
+                }
+                warmSession.indigoClient = ih
+            }
+            guard let ihPtr = warmSession.indigoClient else { continue }
+
+            var err: UnsafeMutablePointer<IdeviceFfiError>? = nil
+            switch action {
+            case "lock_screen", "lock":
+                err = leo_indigo_button(ihPtr, 0x0C, 0x30, 80)
+            case "wake_screen", "unlock_screen", "unlock":
+                err = leo_indigo_button(ihPtr, 0x0C, 0x30, 60)
+                if err == nil {
+                    Thread.sleep(forTimeInterval: 0.35)
+                    // Bottom-edge swipe-up triggers Face ID unlock smoothly when Sir glances at the screen
+                    err = leo_indigo_drag(ihPtr, 0.50, 0.99, 0.50, 0.45, 14, 240, 3)
+                }
+            case "volume_up":
+                err = leo_indigo_button(ihPtr, 0x0C, 0xE9, 70)
+            case "volume_down":
+                err = leo_indigo_button(ihPtr, 0x0C, 0xEA, 70)
+            case "mute":
+                err = leo_indigo_button(ihPtr, 0x0C, 0xE2, 70)
+            case "press_home":
+                err = leo_indigo_drag(ihPtr, 0.50, 0.992, 0.50, 0.55, 14, 210, 3)
+            case "swipe_back":
+                err = leo_indigo_drag(ihPtr, 0.008, 0.50, 0.88, 0.50, 14, 220, 2)
+            case "scroll":
+                if target == "up" {
+                    err = leo_indigo_drag(ihPtr, 0.73, 0.25, 0.73, 0.75, 16, 240, 0)
+                } else if target == "left" {
+                    err = leo_indigo_drag(ihPtr, 0.86, 0.77, 0.14, 0.77, 14, 220, 0)
+                } else if target == "right" {
+                    err = leo_indigo_drag(ihPtr, 0.14, 0.77, 0.86, 0.77, 14, 220, 0)
+                } else {
+                    err = leo_indigo_drag(ihPtr, 0.73, 0.72, 0.73, 0.22, 16, 240, 0)
+                }
+            case "swipe_up":
+                err = leo_indigo_drag(ihPtr, 0.73, 0.72, 0.73, 0.22, 16, 240, 0)
+            case "swipe_down":
+                err = leo_indigo_drag(ihPtr, 0.73, 0.25, 0.73, 0.75, 16, 240, 0)
+            case "swipe_left":
+                err = leo_indigo_drag(ihPtr, 0.86, 0.77, 0.14, 0.77, 14, 220, 0)
+            case "swipe_right":
+                err = leo_indigo_drag(ihPtr, 0.14, 0.77, 0.86, 0.77, 14, 220, 0)
+            case "click_cursor":
+                err = leo_indigo_tap(ihPtr, cursorX, cursorY, 55)
+            case "double_click_cursor":
+                err = leo_indigo_tap(ihPtr, cursorX, cursorY, 45)
+                if err == nil {
+                    Thread.sleep(forTimeInterval: 0.075)
+                    err = leo_indigo_tap(ihPtr, cursorX, cursorY, 45)
+                }
+            case "long_press_cursor":
+                err = leo_indigo_tap(ihPtr, cursorX, cursorY, 680)
+            default:
+                return false
+            }
+
+            if let e = err {
+                idevice_error_free(e)
+                continue
+            }
+            warmSession.lastUsedAt = CFAbsoluteTimeGetCurrent()
+            return true
+        }
+        return false
     }
     #endif
 }
