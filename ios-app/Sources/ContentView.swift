@@ -17,6 +17,7 @@ struct ContentView: View {
     @State private var pinInput = ""
     @State private var pinError = ""
     @State private var selectedTab = 0
+    @State private var showColdLaunchIntro: Bool = true
 
     @State private var tasks: [LeoTask] = LeoAPI.shared.loadCachedTasks()
     @State private var habits: [LeoHabit] = []
@@ -76,6 +77,18 @@ struct ContentView: View {
                 pinVaultView
             } else {
                 mainAppView
+            }
+
+            // Cold-Launch ONLY: 60 FPS AE Glitch Lion + South Indian / Tamil Cinema White & Crimson-Red "LEO" Title Card
+            // Disappears 100% completely after 2.75s into the unchanged normal LIVE UI!
+            if isUnlocked && showColdLaunchIntro {
+                LeoColdLaunchIntroView {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        showColdLaunchIntro = false
+                    }
+                }
+                .ignoresSafeArea()
+                .zIndex(50)
             }
 
             if let ringing = alarmWatchdog.ringingTask {
@@ -178,7 +191,7 @@ struct ContentView: View {
             wireLiveCallbacks()
             if isUnlocked {
                 live.prewarm()
-                live.wakeToActiveOnUserTap()
+                live.wakeToActiveOnUserTap(coldLaunchGreeting: true)
                 // Defer vault list fetches by 1.5s so 100% of iPhone bandwidth goes into instant <300ms Live voice startup!
                 Task {
                     try? await Task.sleep(nanoseconds: 1_500_000_000)
@@ -192,7 +205,7 @@ struct ContentView: View {
                 checkingAuth = false
                 if wasLocked {
                     live.prewarm()
-                    live.wakeToActiveOnUserTap()
+                    live.wakeToActiveOnUserTap(coldLaunchGreeting: true)
                     await refreshAllData()
                 }
             } else if authState == .unauthenticated {
@@ -359,7 +372,7 @@ struct ContentView: View {
                     isUnlocked = true
                     wireLiveCallbacks()
                     live.prewarm()
-                    live.startAlwaysOnStandbyIfEnabled()
+                    live.wakeToActiveOnUserTap(coldLaunchGreeting: true)
                     await refreshAllData()
                 } else {
                     pinError = err ?? "Invalid PIN"

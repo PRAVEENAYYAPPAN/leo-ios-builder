@@ -182,15 +182,17 @@ final class GeminiLiveClient: ObservableObject {
     private var isVoicePasswordSessionUnlocked: Bool = false
     private var pendingVoiceTurnStartedNewLog: Bool = true
     private var isVisionSheetCurrentlyOpen: Bool = false
+    private var coldLaunchSplashEndsAt: CFAbsoluteTime = 0
     @Published var isStreamingDesktopToBrain: Bool = false
     @Published var liveDesktopVisionEnabled: Bool = {
-        if UserDefaults.standard.object(forKey: "leo_live_desktop_vision_v60") == nil {
-            return true // Enabled by default so Leo watches Sir's laptop continuously while talking!
+        // Stage 4 Rule: Laptop mode & laptop video are OFF by default until Sir explicitly says "connect laptop" / "connect the PC"!
+        if UserDefaults.standard.object(forKey: "leo_live_desktop_vision_v15_default_off") == nil {
+            return false
         }
-        return UserDefaults.standard.bool(forKey: "leo_live_desktop_vision_v60")
+        return UserDefaults.standard.bool(forKey: "leo_live_desktop_vision_v15_default_off")
     }() {
         didSet {
-            UserDefaults.standard.set(liveDesktopVisionEnabled, forKey: "leo_live_desktop_vision_v60")
+            UserDefaults.standard.set(liveDesktopVisionEnabled, forKey: "leo_live_desktop_vision_v15_default_off")
             if !liveDesktopVisionEnabled {
                 isStreamingDesktopToBrain = false
             }
@@ -721,9 +723,13 @@ final class GeminiLiveClient: ObservableObject {
         }
     }
 
-    /// Tap-to-Open Instant Active (v11.0): when Sir explicitly taps the Leo app icon in foreground,
-    /// wake immediately into Active listening instead of forcing an extra tap from Standby!
-    func wakeToActiveOnUserTap() {
+    /// Tap-to-Open Instant Active (v11.0 + v15.0 Cold-Launch Welcome):
+    /// When Sir opens Leo fresh after clearing background (`coldLaunchGreeting == true`), connects during the 2.75s
+    /// AE Glitch Lion + Tamil Cinema Title Card intro and greets "Welcome back, Sir." right as LIVE appears!
+    func wakeToActiveOnUserTap(coldLaunchGreeting: Bool = false) {
+        if coldLaunchGreeting {
+            coldLaunchSplashEndsAt = CFAbsoluteTimeGetCurrent() + 2.35
+        }
         DeviceActionRunner.shared.preflightContactsPermission()
         LocationMapService.shared.startUpdatingIfAuthorized()
         IPhoneControlEngine.shared.prewarmLoopbackTunnel()
@@ -734,9 +740,16 @@ final class GeminiLiveClient: ObservableObject {
         intentionalDisconnect = false
         if state == .standby {
             wakeFromStandby(sendGreetingPrompt: false)
+            if coldLaunchGreeting {
+                sendColdLaunchWelcomePrompt()
+            }
         } else if state == .disconnected {
-            Task { await connect(initialMode: .active, autoGreet: false) }
+            Task { await connect(initialMode: .active, autoGreet: false, coldLaunchGreeting: coldLaunchGreeting) }
         }
+    }
+
+    private func sendColdLaunchWelcomePrompt() {
+        sendTextTurn("Sir just opened the Leo app fresh. Greet him immediately in exact crisp English: 'Welcome back, Sir.' (speak only those 3 words warmly and clearly) and listen for his command.")
     }
 
     func enrollMasterVoice(completion: @escaping (Bool) -> Void) {
@@ -1368,11 +1381,14 @@ final class GeminiLiveClient: ObservableObject {
         }
     }
 
-    private func connect(initialMode: LeoVoiceState, autoGreet: Bool) async {
+    private func connect(initialMode: LeoVoiceState, autoGreet: Bool, coldLaunchGreeting: Bool = false) async {
         // Bug #184 Fix: Prevent concurrent launch race between ContentView.task & scenePhase == .active!
         guard !connectInFlight else {
             if initialMode == .active && state == .standby {
                 wakeFromStandby(sendGreetingPrompt: autoGreet)
+                if coldLaunchGreeting {
+                    sendColdLaunchWelcomePrompt()
+                }
             }
             return
         }
@@ -1506,7 +1522,9 @@ final class GeminiLiveClient: ObservableObject {
             audioEngine.markMicPacketSent()
             startIdleKeepalive()
 
-            if initialMode == .active && autoGreet {
+            if initialMode == .active && coldLaunchGreeting {
+                sendColdLaunchWelcomePrompt()
+            } else if initialMode == .active && autoGreet {
                 sendTextTurn("Sir just opened Leo. Greet him politely in 3-5 Tanglish words like 'Yes Sir, sollunga enna help venum?'")
             }
 
@@ -1814,7 +1832,19 @@ final class GeminiLiveClient: ObservableObject {
             }
             if let queued = pendingPostSetupPrompt {
                 pendingPostSetupPrompt = nil
-                sendTextTurn(queued)
+                let remainingSplashSec = coldLaunchSplashEndsAt - CFAbsoluteTimeGetCurrent()
+                coldLaunchSplashEndsAt = 0
+                if remainingSplashSec > 0.05 {
+                    Task { @MainActor [weak self] in
+                        try? await Task.sleep(nanoseconds: UInt64(remainingSplashSec * 1_000_000_000))
+                        guard let self = self, self.state == .active, self.setupCompletedForCurrentSocket else { return }
+                        if self.currentUserTurn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            self.sendTextTurn(queued)
+                        }
+                    }
+                } else {
+                    sendTextTurn(queued)
+                }
             }
             return
         }
@@ -2531,6 +2561,15 @@ final class GeminiLiveClient: ObservableObject {
                 // STAGE 2 — ONE PATH: All phone touch & app actions go through the single server queue (laptop USB bridge).
                 // Never intercept touch/app actions locally via IndigoHID!
                 let act = (args["action"] as? String ?? "inspect_screen").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if act == "connect_laptop" {
+                    liveDesktopVisionEnabled = true
+                } else if act == "disconnect_laptop" {
+                    liveDesktopVisionEnabled = false
+                }
+                let trimmedLiveUser = currentUserTurn.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmedLiveUser.isEmpty && !LocalWakeWordDetector.containsUnlockCommand(trimmedLiveUser) {
+                    args["latest_user_transcript"] = trimmedLiveUser
+                }
                 if act == "inspect_screen" || act == "status" || act == "stop_stream" {
                     NSLog("LEOTRACE before captureFreshJpegBase64 act=%@", act)
                     let frameB64 = await IPhoneControlEngine.shared.captureFreshJpegBase64(forceFresh: true)
