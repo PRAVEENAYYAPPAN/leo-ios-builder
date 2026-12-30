@@ -17,7 +17,7 @@ struct ContentView: View {
     @State private var pinInput = ""
     @State private var pinError = ""
     @State private var selectedTab = 0
-    @State private var showColdLaunchIntro: Bool = true
+    @State private var showColdLaunchIntro: Bool = false
 
     @State private var tasks: [LeoTask] = LeoAPI.shared.loadCachedTasks()
     @State private var habits: [LeoHabit] = []
@@ -191,7 +191,7 @@ struct ContentView: View {
             wireLiveCallbacks()
             if isUnlocked {
                 live.prewarm()
-                live.wakeToActiveOnUserTap(coldLaunchGreeting: true)
+                live.wakeToActiveOnUserTap()
                 // Defer vault list fetches by 1.5s so 100% of iPhone bandwidth goes into instant <300ms Live voice startup!
                 Task {
                     try? await Task.sleep(nanoseconds: 1_500_000_000)
@@ -205,7 +205,7 @@ struct ContentView: View {
                 checkingAuth = false
                 if wasLocked {
                     live.prewarm()
-                    live.wakeToActiveOnUserTap(coldLaunchGreeting: true)
+                    live.wakeToActiveOnUserTap()
                     await refreshAllData()
                 }
             } else if authState == .unauthenticated {
@@ -372,7 +372,7 @@ struct ContentView: View {
                     isUnlocked = true
                     wireLiveCallbacks()
                     live.prewarm()
-                    live.wakeToActiveOnUserTap(coldLaunchGreeting: true)
+                    live.wakeToActiveOnUserTap()
                     await refreshAllData()
                 } else {
                     pinError = err ?? "Invalid PIN"
