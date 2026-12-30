@@ -1835,7 +1835,26 @@ final class GeminiLiveClient: ObservableObject {
                 "\(c["name"] ?? "?"):\((c["args"] as? [String: Any])?["action"] ?? "")"
             }.joined(separator: ",")
             NSLog("LEOTRACE received %@ state=%@", summary, String(describing: state))
-            guard state != .standby else { return }
+            if state == .standby {
+                // Stage 2: Always reply to tool calls arriving in Standby so Gemini Live never hangs!
+                let standbyReplies: [[String: Any]] = calls.map { c in
+                    [
+                        "id": c["id"] as? String ?? "",
+                        "name": c["name"] as? String ?? "",
+                        "response": [
+                            "ok": false,
+                            "status": "standby",
+                            "error": "Leo is in standby mode; do not act."
+                        ]
+                    ]
+                }
+                Task { @MainActor [weak self] in
+                    let payload: [String: Any] = ["toolResponse": ["functionResponses": standbyReplies]]
+                    try? await self?.sendJSON(payload)
+                    NSLog("LEOTRACE sentStandbyReply count=%d", standbyReplies.count)
+                }
+                return
+            }
             // Non-blocking detached execution (v7.4.2): NEVER block receiveLoop or stall 24kHz voice playback while tools run in background!
             Task { @MainActor [weak self] in
                 await self?.handleToolCalls(calls)
@@ -2509,89 +2528,17 @@ final class GeminiLiveClient: ObservableObject {
             }
 
             if name == "iphone_live_control" {
+                // STAGE 2 — ONE PATH: All phone touch & app actions go through the single server queue (laptop USB bridge).
+                // Never intercept touch/app actions locally via IndigoHID!
                 let act = (args["action"] as? String ?? "inspect_screen").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                let tgt = (args["target"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                let txt = args["text"] as? String
-                // 100% STANDALONE ZERO-LAPTOP ON-DEVICE LOOPBACK PATH (v13.0 — IndigoHID + UniversalHID + CoreDevice!):
-                let directZeroLaptopActions: Set<String> = [
-                    "lock_screen", "lock", "wake_screen", "unlock_screen", "unlock",
-                    "volume_up", "volume_down", "mute",
-                    "press_home", "swipe_back", "scroll", "swipe_up", "swipe_down", "swipe_left", "swipe_right",
-                    "nudge_cursor"
-                ]
-                // SEND GUARD: Never execute click_cursor/press_key/send_message locally without server SendGuard!
-                let clickHere = false
                 if act == "inspect_screen" || act == "status" || act == "stop_stream" {
                     NSLog("LEOTRACE before captureFreshJpegBase64 act=%@", act)
-                    let frameB64 = await IPhoneControlEngine.shared.captureFreshJpegBase64()
+                    let frameB64 = await IPhoneControlEngine.shared.captureFreshJpegBase64(forceFresh: true)
                     NSLog("LEOTRACE after captureFreshJpegBase64 bytes=%d", frameB64?.count ?? 0)
                     if let frameB64 = frameB64 {
                         args["standalone_frame_base64"] = frameB64
                     }
-                } else if (act == "launch_app" && !tgt.isEmpty) || directZeroLaptopActions.contains(act) || clickHere {
-                    if IPhoneControlEngine.shared.hasPairingFile {
-                        NSLog("LEOTRACE before checkVPNStatus act=%@", act)
-                        let vpnOk = await IPhoneControlEngine.shared.checkVPNStatus()
-                        NSLog("LEOTRACE after checkVPNStatus ok=%@", vpnOk ? "true" : "false")
-                        if vpnOk {
-                            NSLog("LEOTRACE before executeVoiceAction act=%@ tgt=%@", act, tgt)
-                            let localRes = await IPhoneControlEngine.shared.executeVoiceAction(action: act, target: tgt, text: txt)
-                            NSLog("LEOTRACE after executeVoiceAction ok=%@", ((localRes["ok"] as? Bool) == true) ? "true" : "false")
-                            if (localRes["ok"] as? Bool) == true {
-                                let settleNs: UInt64 = (act == "launch_app") ? 420_000_000 : 220_000_000
-                                try? await Task.sleep(nanoseconds: settleNs)
-                                NSLog("LEOTRACE before post-captureFreshJpegBase64 act=%@", act)
-                                let postFrame = await IPhoneControlEngine.shared.captureFreshJpegBase64(forceFresh: true)
-                                NSLog("LEOTRACE after post-captureFreshJpegBase64 bytes=%d", postFrame?.count ?? 0)
-                                if let postFrame = postFrame {
-                                    args["standalone_frame_base64"] = postFrame
-                                    args["standalone_already_executed"] = true
-                                } else if act == "lock_screen" || act == "lock" || act == "volume_up" || act == "volume_down" || act == "mute" {
-                                    args["standalone_already_executed"] = true
-                                }
-                            }
-                        }
-                    }
                 }
-            }
-
-            if name == "control_iphone" {
-                let act = (args["action"] as? String ?? "status").trimmingCharacters(in: .whitespacesAndNewlines)
-                let tgt = (args["target"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                let txt = args["text"] as? String
-                // Try on-device loopback first if LocalDevVPN is ON; otherwise automatically route through Render -> Windows Wi-Fi Bridge (Leo.exe)!
-                var res: [String: Any]
-                NSLog("LEOTRACE control_iphone before checkVPNStatus act=%@", act)
-                let vpnReady = IPhoneControlEngine.shared.hasPairingFile
-                    ? await IPhoneControlEngine.shared.checkVPNStatus()
-                    : false
-                NSLog("LEOTRACE control_iphone after checkVPNStatus ok=%@", vpnReady ? "true" : "false")
-                if vpnReady {
-                    NSLog("LEOTRACE control_iphone before executeVoiceAction act=%@", act)
-                    res = await IPhoneControlEngine.shared.executeVoiceAction(action: act, target: tgt, text: txt)
-                    NSLog("LEOTRACE control_iphone after executeVoiceAction ok=%@", ((res["ok"] as? Bool) == true) ? "true" : "false")
-                } else {
-                    NSLog("LEOTRACE control_iphone before executeTool act=%@", act)
-                    res = await LeoAPI.shared.executeTool(name: "control_iphone", args: args)
-                    NSLog("LEOTRACE control_iphone after executeTool ok=%@", ((res["ok"] as? Bool) != false) ? "true" : "false")
-                }
-                let okFlag = (res["ok"] as? Bool) != false
-                completeActionStep(
-                    id: activeStepId,
-                    updatedTitle: "iPhone \(act)\(tgt.isEmpty ? "" : ": \(tgt)")",
-                    durationMs: Int((CFAbsoluteTimeGetCurrent() - stepStartedAt) * 1000),
-                    failed: !okFlag
-                )
-                var respDict = res
-                respDict["scheduling"] = "WHEN_IDLE"
-                let immediatePayload: [String: Any] = ["toolResponse": ["functionResponses": [["id": id, "name": name, "response": respDict]]]]
-                do {
-                    try await sendJSON(immediatePayload)
-                    NSLog("LEOTRACE sentResponse control_iphone id=%@", id)
-                } catch {
-                    NSLog("LEOTRACE sendResponseErr control_iphone err=%@", error.localizedDescription)
-                }
-                continue
             }
 
             // Inject real-time iPhone hardware/permission/audio telemetry right before self_diagnose runs!
