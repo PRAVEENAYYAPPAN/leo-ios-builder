@@ -25,8 +25,8 @@ private final class LeoGlitchPlayerUIView: UIView {
 
     private func setupAndPlay() {
         let videoURL =
-            Bundle.main.url(forResource: "leo_lion_glitch_intro", withExtension: "mp4") ??
-            Bundle.main.url(forResource: "leo_lion_glitch_intro", withExtension: "mp4", subdirectory: "Resources")
+            Bundle.main.url(forResource: "leo_lion_walk_intro", withExtension: "mp4") ??
+            Bundle.main.url(forResource: "leo_lion_walk_intro", withExtension: "mp4", subdirectory: "Resources")
         guard let url = videoURL else { return }
 
         let asset = AVURLAsset(url: url)
@@ -218,7 +218,7 @@ struct LeoColdLaunchIntroView: View {
     @State private var startedAt = Date()
     @State private var didFinish = false
 
-    private let totalDuration: Double = 2.75
+    private let totalDuration: Double = 2.70
     private let crimson = Color(red: 1.0, green: 0.1216, blue: 0.1804) // #FF1F2E
     private let deepCrimson = Color(red: 0.4706, green: 0.0, blue: 0.0392) // #78000A
 
@@ -226,12 +226,12 @@ struct LeoColdLaunchIntroView: View {
         TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
             let elapsed = max(0.0, timeline.date.timeIntervalSince(startedAt))
             let shake = computeBassShake(elapsed)
-            let fadeOut = elapsed >= 2.58 ? max(0.0, 1.0 - (elapsed - 2.58) / 0.17) : 1.0
+            let fadeOut = elapsed >= 2.34 ? max(0.0, 1.0 - (elapsed - 2.34) / 0.36) : 1.0
 
             ZStack(alignment: .bottom) {
                 Color.black.ignoresSafeArea()
 
-                // 1. 60 FPS Enhanced After Effects Glitch Lion (Strict Red / White / Black + Locked Face)
+                // 1. 60 FPS Butter-Smooth Walking Lion (Strict Red / White / Black + Locked Regal Face)
                 LeoGlitchVideoPlayerRepresentable()
                     .ignoresSafeArea()
 
@@ -575,29 +575,16 @@ struct LeoColdLaunchIntroView: View {
         scaleX: CGFloat,
         rgbSplitX: CGFloat
     ) {
-        // Mid-hold AE Twitch synced to Frame 105 (1.74s)
-        if t >= 1.73 && t < 1.77 {
-            return (0.92, -5.0, 0.0, 1.01, 6.5)
-        }
-        if t >= 1.77 && t < 1.81 {
-            return (1.0, 4.0, -1.0, 1.0, -5.5)
-        }
-        // Synchronized AE Glitch Shatter-Out (2.28s..2.68s)
-        if t < 2.28 {
+        // Keep the South Indian / Tamil cinema title treatment 100% razor-crisp through its hold,
+        // then smoothly dissolve out in sync with the 60 FPS walking Lion (2.32s -> 2.68s).
+        if t < 2.32 {
             return (1.0, 0.0, 0.0, 1.0, 0.0)
         }
-        if t < 2.36 {
-            return (0.90, 7.5, 0.0, 1.04, 7.5)
+        if t < 2.68 {
+            let p = (t - 2.32) / 0.36
+            let eased = p * p
+            return (max(0.0, 1.0 - eased), 0.0, 0.0, CGFloat(1.0 + 0.06 * eased), 0.0)
         }
-        if t < 2.44 {
-            return (0.42, -8.5, 1.0, 1.09, -7.5)
-        }
-        if t < 2.53 {
-            return (0.80, 4.5, -1.0, 1.05, 5.5)
-        }
-        if t < 2.63 {
-            return (0.26, -6.5, 0.0, 1.16, -6.5)
-        }
-        return (0.0, 0.0, 0.0, 1.22, 0.0)
+        return (0.0, 0.0, 0.0, 1.06, 0.0)
     }
 }
