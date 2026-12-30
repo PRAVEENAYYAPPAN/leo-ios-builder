@@ -246,10 +246,10 @@ final class IPhoneControlEngine: ObservableObject {
         }
     }
 
-    /// Captures a fresh downscaled JPEG frame over 10.7.0.1 loopback (or returns RAM-cached frame if <1.2s old)
+    /// Captures a fresh downscaled JPEG frame over 10.7.0.1 loopback (or returns RAM-cached frame if <1.2s old and !forceFresh)
     /// for 100% standalone on-device vision analysis with zero laptop dependency.
-    func captureFreshJpegBase64() async -> String? {
-        if let snap = frameSlot.snapshot(), snap.ageMs < 1200 {
+    func captureFreshJpegBase64(forceFresh: Bool = false) async -> String? {
+        if !forceFresh, let snap = frameSlot.snapshot(), snap.ageMs < 1200 {
             return snap.data.base64EncodedString()
         }
         guard hasPairingFile else { return nil }
@@ -413,12 +413,12 @@ final class IPhoneControlEngine: ObservableObject {
         }
 
         // Leo v13.0 — 100% Zero-Laptop On-Device IndigoHID + UniversalHID Engine (Direct over 10.7.0.1!)
+        // SEND GUARD: `send_message`, `type_text`, and `press_key` are NEVER executed locally without server SendGuard approval!
         let directHidActions: Set<String> = [
             "lock_screen", "lock", "wake_screen", "unlock_screen", "unlock",
             "volume_up", "volume_down", "mute",
             "press_home", "swipe_back", "scroll", "swipe_up", "swipe_down", "swipe_left", "swipe_right",
-            "click_cursor", "double_click_cursor", "long_press_cursor", "nudge_cursor", "move_cursor",
-            "type_text", "send_message", "press_key"
+            "click_cursor", "double_click_cursor", "long_press_cursor", "nudge_cursor", "move_cursor"
         ]
         if directHidActions.contains(act) && hasPairingFile {
             let vpnOk = await checkVPNStatus()
@@ -512,10 +512,11 @@ final class IPhoneControlEngine: ObservableObject {
         }
 
         return [
-            "ok": true,
+            "ok": false,
+            "status": "unsure",
             "action": act,
             "target": target,
-            "note": "Action acknowledged; ensure LocalDevVPN is ON for live cross-app streaming."
+            "error": "Unsupported standalone action '\(act)' — not verified on screen."
         ]
     }
 

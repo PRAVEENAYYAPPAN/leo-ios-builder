@@ -2461,17 +2461,21 @@ final class GeminiLiveClient: ObservableObject {
             }
 
             if name == "send_whatsapp" {
-                let q = args["name"] as? String ?? ""
-                let msg = args["message"] as? String ?? ""
-                let res = await DeviceActionRunner.shared.sendWhatsApp(query: q, message: msg) { [weak self] note in
-                    self?.statusNote = note
+                // CODE-ENFORCED SEND GUARD: ALWAYS route send_whatsapp through server SendGuard so no message
+                // leaves the device before Sir hears the exact draft and clearly confirms ("send" / "anuppu")!
+                let outcome = await LeoAPI.shared.executeTool(name: name, args: args)
+                let blocked = ((outcome["data"] as? [String: Any])?["blocked_by_send_guard"] as? Bool) == true
+                if !blocked, let ca = outcome["clientAction"] as? [String: Any] {
+                    DeviceActionRunner.shared.execute(ca) { [weak self] note in
+                        self?.statusNote = note
+                    }
                 }
                 completeActionStep(
                     id: activeStepId,
-                    updatedTitle: "Opened Personal WhatsApp for \(q)",
+                    updatedTitle: blocked ? "WhatsApp draft ready — awaiting Sir's Send confirmation" : "Opened Personal WhatsApp (approved once)",
                     durationMs: Int((CFAbsoluteTimeGetCurrent() - stepStartedAt) * 1000)
                 )
-                responses.append(["id": id, "name": name, "response": res])
+                responses.append(["id": id, "name": name, "response": outcome])
                 continue
             }
 
@@ -2513,9 +2517,10 @@ final class GeminiLiveClient: ObservableObject {
                     "lock_screen", "lock", "wake_screen", "unlock_screen", "unlock",
                     "volume_up", "volume_down", "mute",
                     "press_home", "swipe_back", "scroll", "swipe_up", "swipe_down", "swipe_left", "swipe_right",
-                    "nudge_cursor", "press_key"
+                    "nudge_cursor"
                 ]
-                let clickHere = (act == "click_cursor" || act == "double_click_cursor" || act == "long_press_cursor") && tgt.isEmpty
+                // SEND GUARD: Never execute click_cursor/press_key/send_message locally without server SendGuard!
+                let clickHere = false
                 if act == "inspect_screen" || act == "status" || act == "stop_stream" {
                     NSLog("LEOTRACE before captureFreshJpegBase64 act=%@", act)
                     let frameB64 = await IPhoneControlEngine.shared.captureFreshJpegBase64()
@@ -2536,7 +2541,7 @@ final class GeminiLiveClient: ObservableObject {
                                 let settleNs: UInt64 = (act == "launch_app") ? 420_000_000 : 220_000_000
                                 try? await Task.sleep(nanoseconds: settleNs)
                                 NSLog("LEOTRACE before post-captureFreshJpegBase64 act=%@", act)
-                                let postFrame = await IPhoneControlEngine.shared.captureFreshJpegBase64()
+                                let postFrame = await IPhoneControlEngine.shared.captureFreshJpegBase64(forceFresh: true)
                                 NSLog("LEOTRACE after post-captureFreshJpegBase64 bytes=%d", postFrame?.count ?? 0)
                                 if let postFrame = postFrame {
                                     args["standalone_frame_base64"] = postFrame
