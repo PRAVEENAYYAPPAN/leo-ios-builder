@@ -14,7 +14,11 @@ permissions:
 
 jobs:
   build-ipa:
-    runs-on: macos-15-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, macos-26-intel, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -67,7 +71,7 @@ jobs:
       - name: Upload Leo.ipa artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Leo-iOS-IPA
+          name: Leo-iOS-IPA-${{ matrix.runner }}
           path: ios-app/Leo.ipa
           retention-days: 30
 
