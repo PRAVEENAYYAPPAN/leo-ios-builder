@@ -2059,10 +2059,25 @@ final class GeminiLiveClient: ObservableObject {
                         onCloseLaptopMirror?()
                     }
                 }
-                // Hands-Free Live Vision Camera Voice Triggers while camera viewfinder is open (Bugs #185 & #186 & v7.3.0)
+                // Hands-Free Live Vision Camera Voice Triggers while camera viewfinder is open (Bugs #185 & #186 & v7.7.1)
                 if isVisionSheetCurrentlyOpen {
                     let lc = currentUserTurn.lowercased()
-                    if lc.contains("take picture") || lc.contains("take photo") || lc.contains("photo edu") || lc.contains("capture") || lc.contains("click pannu") {
+                    let wantsVisionClose =
+                        lc.contains("close") || lc.contains("moodu") || lc.contains("off pannu") ||
+                        lc.contains("hide") || lc.contains("exit") || lc.contains("stop vision") ||
+                        lc.contains("க்ளோஸ்") || lc.contains("குளோஸ்") || lc.contains("மூடு") || lc.contains("ஆஃப்")
+                    let mentionsVision =
+                        lc.contains("vision") || lc.contains("camera") || lc.contains("cam") ||
+                        lc.contains("விஷன்") || lc.contains("விஷனை") || lc.contains("கேமரா")
+                    if (wantsVisionClose && mentionsVision) ||
+                       lc.contains("close vision") || lc.contains("vision close") ||
+                       lc.contains("close leo vision") || lc.contains("leo vision close") ||
+                       lc.contains("close camera") || lc.contains("camera close") ||
+                       lc.contains("close pannu") || lc.contains("close pannidu") {
+                        isVisionSheetCurrentlyOpen = false
+                        NotificationCenter.default.post(name: .leoVisionCameraCommand, object: nil, userInfo: ["command": "close"])
+                        onControlVisionCamera?("close")
+                    } else if lc.contains("take picture") || lc.contains("take photo") || lc.contains("photo edu") || lc.contains("capture") || lc.contains("click pannu") {
                         currentUserTurn = ""
                         NotificationCenter.default.post(name: .leoVisionCameraCommand, object: nil, userInfo: ["command": "capture"])
                     } else if lc.contains("front camera") || lc.contains("selfie camera") || lc.contains("front cam") {
@@ -2071,8 +2086,6 @@ final class GeminiLiveClient: ObservableObject {
                         NotificationCenter.default.post(name: .leoVisionCameraCommand, object: nil, userInfo: ["command": "open_back"])
                     } else if lc.contains("switch camera") || lc.contains("flip camera") || lc.contains("camera maathu") || lc.contains("camera switch") {
                         NotificationCenter.default.post(name: .leoVisionCameraCommand, object: nil, userInfo: ["command": "flip"])
-                    } else if lc.contains("close vision") || lc.contains("vision close") || lc.contains("close camera") || lc.contains("camera close") {
-                        NotificationCenter.default.post(name: .leoVisionCameraCommand, object: nil, userInfo: ["command": "close"])
                     }
                 }
             }
