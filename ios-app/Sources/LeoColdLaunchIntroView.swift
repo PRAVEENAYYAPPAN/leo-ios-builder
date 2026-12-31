@@ -231,8 +231,11 @@ struct LeoColdLaunchIntroView: View {
             ZStack(alignment: .bottom) {
                 Color.black.ignoresSafeArea()
 
-                // 1. 60 FPS Butter-Smooth Walking Lion (Strict Red / White / Black + Locked Regal Face)
+                // 1. 60 FPS Butter-Smooth Walking Lion (Strict Red / White / Black + Crisp OLED Clarity Boost)
                 LeoGlitchVideoPlayerRepresentable()
+                    .contrast(1.14)
+                    .saturation(1.18)
+                    .brightness(0.06)
                     .ignoresSafeArea()
 
                 // 2. Compact Bottom Floor Vignette & Tamil Blockbuster Title Card Near the Lion's Front Paws/Feet
@@ -281,8 +284,8 @@ struct LeoColdLaunchIntroView: View {
 
                         // Chiseled White & Crimson-Red South Indian / Tamil Cinema Title Card ("L · E · O")
                         kollywoodTitleCard(elapsed: elapsed)
-                            .frame(width: 248, height: 76)
-                            .padding(.bottom, 30)
+                            .frame(width: 266, height: 82)
+                            .padding(.bottom, 36)
                     }
                 }
                 .ignoresSafeArea(edges: .bottom)
@@ -575,15 +578,25 @@ struct LeoColdLaunchIntroView: View {
         scaleX: CGFloat,
         rgbSplitX: CGFloat
     ) {
-        // Keep the South Indian / Tamil cinema title treatment 100% razor-crisp through its hold,
-        // then smoothly dissolve out in sync with the 60 FPS walking Lion (2.32s -> 2.68s).
-        if t < 2.32 {
+        // Synchronized 3-frame AE RGB micro-twitch at 1.72s-1.76s while keeping the title razor-crisp!
+        if t >= 1.715 && t < 1.740 {
+            return (1.0, -1.8, 0.4, 1.01, 2.8)
+        }
+        if t >= 1.740 && t < 1.765 {
+            return (1.0, 2.1, -0.4, 1.0, -2.6)
+        }
+        if t < 2.28 {
             return (1.0, 0.0, 0.0, 1.0, 0.0)
         }
+        // Synchronized AE Glitch Shatter-Out (2.28s -> 2.68s)
+        if t < 2.34 {
+            return (0.94, -3.2, 0.6, 1.02, 3.6)
+        }
         if t < 2.68 {
-            let p = (t - 2.32) / 0.36
+            let p = (t - 2.34) / 0.34
             let eased = p * p
-            return (max(0.0, 1.0 - eased), 0.0, 0.0, CGFloat(1.0 + 0.06 * eased), 0.0)
+            let split: CGFloat = p < 0.35 ? 2.4 : 0.0
+            return (max(0.0, 1.0 - eased), 0.0, 0.0, CGFloat(1.0 + 0.06 * eased), split)
         }
         return (0.0, 0.0, 0.0, 1.06, 0.0)
     }

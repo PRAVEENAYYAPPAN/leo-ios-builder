@@ -17,7 +17,7 @@ struct ContentView: View {
     @State private var pinInput = ""
     @State private var pinError = ""
     @State private var selectedTab = 0
-    @State private var showColdLaunchIntro: Bool = false
+    @State private var showColdLaunchIntro: Bool = true
 
     @State private var tasks: [LeoTask] = LeoAPI.shared.loadCachedTasks()
     @State private var habits: [LeoHabit] = []
@@ -159,6 +159,9 @@ struct ContentView: View {
         .onChange(of: showLaptopMirror) { isOpen in
             live.isLaptopMirrorCurrentlyOpen = isOpen
         }
+        .onChange(of: showVaultSuite) { isOpen in
+            live.isVaultCurrentlyOpen = isOpen
+        }
         .fullScreenCover(isPresented: $showCameraVision) {
             CameraPicker(
                 initialPosition: visionCameraPosition,
@@ -191,7 +194,7 @@ struct ContentView: View {
             wireLiveCallbacks()
             if isUnlocked {
                 live.prewarm()
-                live.wakeToActiveOnUserTap()
+                live.wakeToActiveOnUserTap(coldLaunchGreeting: true)
                 // Defer vault list fetches by 1.5s so 100% of iPhone bandwidth goes into instant <300ms Live voice startup!
                 Task {
                     try? await Task.sleep(nanoseconds: 1_500_000_000)
@@ -205,7 +208,7 @@ struct ContentView: View {
                 checkingAuth = false
                 if wasLocked {
                     live.prewarm()
-                    live.wakeToActiveOnUserTap()
+                    live.wakeToActiveOnUserTap(coldLaunchGreeting: true)
                     await refreshAllData()
                 }
             } else if authState == .unauthenticated {
@@ -246,6 +249,9 @@ struct ContentView: View {
         }
         live.onOpenEmailVault = {
             showVaultSuite = true
+        }
+        live.onCloseEmailVault = {
+            showVaultSuite = false
         }
         live.onOpenLaptopMirror = {
             showLaptopMirror = true
@@ -372,7 +378,7 @@ struct ContentView: View {
                     isUnlocked = true
                     wireLiveCallbacks()
                     live.prewarm()
-                    live.wakeToActiveOnUserTap()
+                    live.wakeToActiveOnUserTap(coldLaunchGreeting: true)
                     await refreshAllData()
                 } else {
                     pinError = err ?? "Invalid PIN"
@@ -1159,50 +1165,58 @@ struct ContentView: View {
     /// Zero exposed diagnostic internals, zero OTA/bridge/bug logs, zero memory/rules exposure,
     /// zero biometric enrollment labels or reset buttons, and zero destructive email delete buttons!
     private var vaultTab: some View {
-        NavigationStack {
+        let crimson = Color(red: 1.0, green: 0.12, blue: 0.18)
+        let obsidian = Color(red: 0.016, green: 0.016, blue: 0.024)
+        return NavigationStack {
             ScrollView {
-                VStack(spacing: 20) {
-                    // Luxury Obsidian Header Card
+                VStack(spacing: 16) {
+                    // Unified Obsidian-Crimson Header Card (Matches Intro, LIVE, News, Vision & Mirror)
                     HStack(spacing: 14) {
                         ZStack {
                             Circle()
                                 .fill(
                                     LinearGradient(
-                                        colors: [Color.mint.opacity(0.30), Color.cyan.opacity(0.08)],
+                                        colors: [crimson.opacity(0.32), crimson.opacity(0.06)],
                                         startPoint: .topLeading,
                                         endPoint: .bottomTrailing
                                     )
                                 )
-                                .frame(width: 46, height: 46)
-                                .overlay(Circle().stroke(Color.mint.opacity(0.35), lineWidth: 1))
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 19, weight: .medium))
-                                .foregroundColor(.mint)
+                                .frame(width: 44, height: 44)
+                                .overlay(Circle().stroke(crimson.opacity(0.45), lineWidth: 1))
+                            Image(systemName: "shield.lefthalf.filled")
+                                .font(.system(size: 18, weight: .semibold))
+                                .foregroundColor(crimson)
                         }
                         VStack(alignment: .leading, spacing: 3) {
                             Text("LEO PRIVATE SUITE")
-                                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                .font(.system(size: 12, weight: .bold, design: .monospaced))
                                 .tracking(2.0)
-                                .foregroundColor(.mint)
+                                .foregroundColor(crimson)
                             Text("Always-on executive voice concierge")
                                 .font(.caption)
                                 .foregroundColor(.white.opacity(0.55))
                         }
                         Spacer()
                     }
-                    .padding(18)
-                    .background(Color.white.opacity(0.04))
-                    .overlay(RoundedRectangle(cornerRadius: 20).stroke(Color.white.opacity(0.08), lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: 20))
+                    .padding(16)
+                    .background(
+                        LinearGradient(
+                            colors: [crimson.opacity(0.10), Color.white.opacity(0.025)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(crimson.opacity(0.28), lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
 
                     if contactsPermStatus == "LIMITED_ONLY_SELECTED_CONTACTS" || contactsPermStatus == "denied" {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 8) {
                                 Image(systemName: "person.crop.circle.badge.exclamationmark")
-                                    .foregroundColor(.orange)
+                                    .foregroundColor(crimson)
                                 Text("Full Contacts Access Needed")
                                     .font(.subheadline.weight(.semibold))
-                                    .foregroundColor(.orange)
+                                    .foregroundColor(.white)
                             }
                             Button {
                                 if let url = URL(string: UIApplication.openSettingsURLString) {
@@ -1210,23 +1224,23 @@ struct ContentView: View {
                                 }
                             } label: {
                                 Text("Enable Full Access in Settings")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundColor(.mint)
+                                    .font(.caption.weight(.bold))
+                                    .foregroundColor(crimson)
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(18)
-                        .background(Color.white.opacity(0.04))
-                        .overlay(RoundedRectangle(cornerRadius: 20).stroke(Color.orange.opacity(0.3), lineWidth: 1))
-                        .clipShape(RoundedRectangle(cornerRadius: 20))
+                        .padding(16)
+                        .background(Color.white.opacity(0.03))
+                        .overlay(RoundedRectangle(cornerRadius: 16).stroke(crimson.opacity(0.32), lineWidth: 1))
+                        .clipShape(RoundedRectangle(cornerRadius: 16))
                     }
 
                     // Voice Presence Card (ONLY Always-On Standby — zero Voice Lock / Reset UI exposed)
                     VStack(alignment: .leading, spacing: 12) {
                         Text("VOICE PRESENCE")
-                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .font(.system(size: 10.5, weight: .bold, design: .monospaced))
                             .tracking(1.6)
-                            .foregroundColor(.white.opacity(0.45))
+                            .foregroundColor(.white.opacity(0.48))
 
                         Toggle(isOn: $live.alwaysOnStandbyEnabled) {
                             VStack(alignment: .leading, spacing: 3) {
@@ -1238,22 +1252,22 @@ struct ContentView: View {
                                     .foregroundColor(.white.opacity(0.5))
                             }
                         }
-                        .tint(.mint)
+                        .tint(crimson)
                     }
-                    .padding(18)
-                    .background(Color.white.opacity(0.04))
-                    .overlay(RoundedRectangle(cornerRadius: 20).stroke(Color.white.opacity(0.08), lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: 20))
+                    .padding(16)
+                    .background(Color.white.opacity(0.03))
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.09), lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
 
                     // AI Engines Card: Abliterator.ai API key (masked, paste-only)
                     VStack(alignment: .leading, spacing: 10) {
                         Text("AI ENGINES")
-                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .font(.system(size: 10.5, weight: .bold, design: .monospaced))
                             .tracking(1.6)
-                            .foregroundColor(.white.opacity(0.45))
+                            .foregroundColor(.white.opacity(0.48))
                         Text(abliteratorMaskedKey.isEmpty ? "Abliterator: not connected" : "Abliterator: \(abliteratorMaskedKey)")
                             .font(.subheadline.weight(.medium))
-                            .foregroundColor(abliteratorMaskedKey.isEmpty ? .white.opacity(0.6) : .mint)
+                            .foregroundColor(abliteratorMaskedKey.isEmpty ? .white.opacity(0.6) : crimson)
                         HStack(spacing: 8) {
                             SecureField("Paste Abliterator key (ak_...)", text: $abliteratorKeyInput)
                                 .textInputAutocapitalization(.never)
@@ -1261,7 +1275,8 @@ struct ContentView: View {
                                 .font(.caption)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 8)
-                                .background(Color.white.opacity(0.07))
+                                .background(Color.white.opacity(0.06))
+                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.10), lineWidth: 0.8))
                                 .clipShape(RoundedRectangle(cornerRadius: 10))
                             Button(savingAbliteratorKey ? "..." : "Save") {
                                 let k = abliteratorKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1278,11 +1293,11 @@ struct ContentView: View {
                                 }
                             }
                             .font(.caption.weight(.bold))
-                            .foregroundColor(.black)
+                            .foregroundColor(.white)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 8)
-                            .background(Color.mint)
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .background(crimson)
+                            .clipShape(Capsule())
                         }
                         if !abliteratorNote.isEmpty {
                             Text(abliteratorNote)
@@ -1290,10 +1305,10 @@ struct ContentView: View {
                                 .foregroundColor(.white.opacity(0.55))
                         }
                     }
-                    .padding(18)
-                    .background(Color.white.opacity(0.04))
-                    .overlay(RoundedRectangle(cornerRadius: 20).stroke(Color.white.opacity(0.08), lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: 20))
+                    .padding(16)
+                    .background(Color.white.opacity(0.03))
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.09), lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
                     .task {
                         abliteratorMaskedKey = await LeoAPI.shared.fetchAbliteratorMaskedKey()
                     }
@@ -1303,20 +1318,20 @@ struct ContentView: View {
                         HStack {
                             HStack(spacing: 7) {
                                 Circle()
-                                    .fill(iphoneControl.vpnConnected && iphoneControl.hasPairingFile ? Color(red: 1.0, green: 0.12, blue: 0.18) : Color.white.opacity(0.3))
+                                    .fill(iphoneControl.vpnConnected && iphoneControl.hasPairingFile ? crimson : Color.white.opacity(0.3))
                                     .frame(width: 7, height: 7)
                                 Text("IPHONE LIVE CONTROL")
-                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                    .tracking(1.4)
+                                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                    .tracking(1.6)
                                     .foregroundColor(.white.opacity(0.65))
                             }
                             Spacer()
                             Text(iphoneControl.vpnConnected ? "10.7.0.1 ON" : "VPN OFF")
-                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                                 .foregroundColor(iphoneControl.vpnConnected ? .white : .white.opacity(0.55))
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 4)
-                                .background(iphoneControl.vpnConnected ? Color(red: 1.0, green: 0.12, blue: 0.18) : Color.white.opacity(0.08))
+                                .background(iphoneControl.vpnConnected ? crimson : Color.white.opacity(0.08))
                                 .clipShape(Capsule())
                         }
 
@@ -1337,7 +1352,7 @@ struct ContentView: View {
                                     .foregroundColor(.white)
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 7)
-                                    .background(Color(red: 1.0, green: 0.12, blue: 0.18))
+                                    .background(crimson)
                                     .clipShape(Capsule())
                             }
 
@@ -1349,7 +1364,7 @@ struct ContentView: View {
                                     .foregroundColor(.white)
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 7)
-                                    .background(Color.white.opacity(0.10))
+                                    .background(Color.white.opacity(0.09))
                                     .clipShape(Capsule())
                             }
 
@@ -1361,7 +1376,7 @@ struct ContentView: View {
                                     .foregroundColor(.white)
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 7)
-                                    .background(Color.white.opacity(0.10))
+                                    .background(Color.white.opacity(0.09))
                                     .clipShape(Capsule())
                             }
                         }
@@ -1369,7 +1384,7 @@ struct ContentView: View {
                         Toggle("Auto-stream screen on iPhone tasks", isOn: $iphoneControl.autoStreamOnTasks)
                             .font(.caption)
                             .foregroundColor(.white.opacity(0.85))
-                            .tint(Color(red: 1.0, green: 0.12, blue: 0.18))
+                            .tint(crimson)
 
                         if let thumb = iphoneControl.lastTestThumbnail {
                             Image(uiImage: thumb)
@@ -1380,10 +1395,10 @@ struct ContentView: View {
                                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.14), lineWidth: 0.8))
                         }
                     }
-                    .padding(18)
-                    .background(Color.white.opacity(0.04))
-                    .overlay(RoundedRectangle(cornerRadius: 20).stroke(Color.white.opacity(0.08), lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: 20))
+                    .padding(16)
+                    .background(Color.white.opacity(0.03))
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.09), lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
                     .task {
                         iphoneControl.refreshPairingStatus()
                         _ = await iphoneControl.checkVPNStatus()
@@ -1402,20 +1417,20 @@ struct ContentView: View {
                     VStack(alignment: .leading, spacing: 14) {
                         HStack {
                             Text("CONNECTED MAILBOXES")
-                                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
                                 .tracking(1.6)
-                                .foregroundColor(.white.opacity(0.45))
+                                .foregroundColor(.white.opacity(0.48))
                             Spacer()
                             Button {
                                 emailStatusNote = ""
                                 showAddEmailSheet = true
                             } label: {
                                 Label("Add Account", systemImage: "plus")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundColor(.black)
+                                    .font(.caption.weight(.bold))
+                                    .foregroundColor(.white)
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 6)
-                                    .background(Color.mint)
+                                    .background(crimson)
                                     .clipShape(Capsule())
                             }
                         }
@@ -1429,7 +1444,7 @@ struct ContentView: View {
                             ForEach(emailAccounts) { acc in
                                 HStack(spacing: 12) {
                                     Circle()
-                                        .fill(Color.mint)
+                                        .fill(crimson)
                                         .frame(width: 7, height: 7)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(acc.label)
@@ -1442,24 +1457,52 @@ struct ContentView: View {
                                     Spacer()
                                     Image(systemName: "checkmark.seal.fill")
                                         .font(.caption)
-                                        .foregroundColor(.mint.opacity(0.85))
+                                        .foregroundColor(crimson)
                                 }
                                 .padding(.vertical, 6)
                             }
                         }
                     }
-                    .padding(18)
-                    .background(Color.white.opacity(0.04))
-                    .overlay(RoundedRectangle(cornerRadius: 20).stroke(Color.white.opacity(0.08), lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: 20))
+                    .padding(16)
+                    .background(Color.white.opacity(0.03))
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.09), lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 12)
                 .padding(.bottom, 32)
             }
-            .background(Color(red: 0.020, green: 0.024, blue: 0.038).ignoresSafeArea())
-            .navigationTitle("Vault")
+            .background(obsidian.ignoresSafeArea())
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    HStack(spacing: 7) {
+                        Circle().fill(crimson).frame(width: 6, height: 6)
+                        Text("LEO")
+                            .font(.system(size: 13, weight: .bold, design: .rounded))
+                            .tracking(3.2)
+                            .foregroundColor(.white)
+                        Text("VAULT")
+                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                            .tracking(1.6)
+                            .foregroundColor(crimson)
+                    }
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        showVaultSuite = false
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundColor(.white.opacity(0.7))
+                            .frame(width: 28, height: 28)
+                            .background(Color.white.opacity(0.08))
+                            .clipShape(Circle())
+                    }
+                }
+            }
+            .toolbarBackground(obsidian, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
             .refreshable { await refreshAllData() }
             .sheet(isPresented: $showAddEmailSheet) {
                 NavigationStack {

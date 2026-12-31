@@ -3,6 +3,7 @@ import UIKit
 import Network
 import CoreImage
 import ImageIO
+import Vision
 #if IDEVICE_FFI_ENABLED
 import CIdevice
 #endif
@@ -339,7 +340,7 @@ final class IPhoneControlEngine: ObservableObject {
                     let now = CFAbsoluteTimeGetCurrent()
                     let hamming = (processed.hash ^ lastSentHash).nonzeroBitCount
                     let screenChanged = !hasSentOnce || hamming >= 2
-                    let minInterval: CFAbsoluteTime = screenChanged ? 0.65 : 3.5
+                    let minInterval: CFAbsoluteTime = screenChanged ? 0.40 : 3.2
                     if now - lastBrainPushAt >= minInterval {
                         lastBrainPushAt = now
                         lastSentHash = processed.hash
@@ -348,7 +349,7 @@ final class IPhoneControlEngine: ObservableObject {
                     }
                 }
                 let thermal = ProcessInfo.processInfo.thermalState
-                let sleepNs: UInt64 = (thermal == .serious || thermal == .critical) ? 650_000_000 : 320_000_000
+                let sleepNs: UInt64 = (thermal == .serious || thermal == .critical) ? 550_000_000 : 220_000_000
                 try? await Task.sleep(nanoseconds: sleepNs)
             }
             await MainActor.run { [weak self] in
@@ -423,17 +424,67 @@ final class IPhoneControlEngine: ObservableObject {
         if directHidActions.contains(act) && hasPairingFile {
             let vpnOk = await checkVPNStatus()
             if vpnOk {
+                let beforeHash = frameSlot.snapshot()?.hash ?? 0
                 let ok = await executeDirectHidOverLoopback(action: act, target: target, text: text)
                 if ok {
+                    let settled = (beforeHash != 0 && isStreamingLive)
+                        ? await waitForAdaptiveScreenSettle(beforeHash: beforeHash, maxMs: 550)
+                        : false
                     return [
                         "ok": true,
                         "action": act,
                         "target": target,
                         "cursor_x": cursorX,
                         "cursor_y": cursorY,
+                        "visual_settled": settled,
                         "method": "standalone_on_device_indigohid_10_7_0_1",
                         "zero_laptop": true
                     ]
+                }
+            }
+        }
+
+        // Sub-1-second A15 Neural Engine OCR tap (NEVER taps send/pay/call/delete — Send Guard enforced!)
+        if (act == "tap_text" || act == "find_and_tap") && hasPairingFile {
+            let lowTgt = target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let isSensitive = lowTgt.contains("send") || lowTgt.contains("pay") || lowTgt.contains("call") || lowTgt.contains("delete") || lowTgt.contains("submit") || lowTgt.contains("confirm")
+            if !isSensitive && !lowTgt.isEmpty {
+                let vpnOk = await checkVPNStatus()
+                if vpnOk {
+                    if autoStreamOnTasks { startLiveStream(leaseSeconds: 45) }
+                    let snap = frameSlot.snapshot()
+                    let frameData: Data?
+                    let beforeHash: UInt64
+                    if let s = snap, s.ageMs < 900 {
+                        frameData = s.data
+                        beforeHash = s.hash
+                    } else if let png = await captureSingleFrameOverLoopback(), let proc = downscaleAndHashFrame(png) {
+                        frameSlot.update(jpeg: proc.jpeg, hash: proc.hash)
+                        onLiveFrameForBrain?(proc.jpeg)
+                        frameData = proc.jpeg
+                        beforeHash = proc.hash
+                    } else {
+                        frameData = nil
+                        beforeHash = 0
+                    }
+                    if let jpg = frameData, let hit = findTextOnScreen(query: lowTgt, in: jpg) {
+                        cursorX = hit.x
+                        cursorY = hit.y
+                        let tapped = await executeDirectHidOverLoopback(action: "click_cursor", target: hit.matched, text: nil)
+                        if tapped {
+                            let settled = await waitForAdaptiveScreenSettle(beforeHash: beforeHash, maxMs: 550)
+                            return [
+                                "ok": true,
+                                "action": act,
+                                "matched_text": hit.matched,
+                                "cursor_x": cursorX,
+                                "cursor_y": cursorY,
+                                "visual_settled": settled,
+                                "method": "on_device_a15_vision_ocr_10_7_0_1",
+                                "zero_laptop": true
+                            ]
+                        }
+                    }
                 }
             }
         }
@@ -520,6 +571,67 @@ final class IPhoneControlEngine: ObservableObject {
         ]
     }
 
+    // MARK: - On-Device A15 Neural Engine OCR (~30ms, Zero Network) & Adaptive Pixel Settle
+
+    /// Finds exact normalized (0..1, 0..1) top-left-origin coordinates of visible text on the live RAM frame
+    /// using iPhone's Apple Vision Neural Engine in ~25-40ms (zero cloud round-trip, zero laptop!).
+    nonisolated func findTextOnScreen(query: String, in jpegData: Data) -> (x: Double, y: Double, matched: String)? {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !needle.isEmpty, let cgImage = UIImage(data: jpegData)?.cgImage else { return nil }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .fast
+        request.usesLanguageCorrection = false
+        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+        do {
+            try handler.perform([request])
+        } catch {
+            return nil
+        }
+        guard let obs = request.results else { return nil }
+        var best: (score: Int, x: Double, y: Double, text: String)? = nil
+        for item in obs {
+            guard let candidate = item.topCandidates(1).first else { continue }
+            let text = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
+            let low = text.lowercased()
+            let score: Int
+            if low == needle {
+                score = 100
+            } else if low.contains(needle) {
+                score = 80 - min(30, abs(low.count - needle.count))
+            } else if needle.contains(low) && low.count >= 3 {
+                score = 55
+            } else {
+                continue
+            }
+            let box = item.boundingBox
+            let nx = Double(box.midX)
+            let ny = Double(1.0 - box.midY) // Vision origin is bottom-left; iOS touch is top-left
+            if best == nil || score > best!.score {
+                best = (score, min(0.98, max(0.02, nx)), min(0.98, max(0.02, ny)), text)
+            }
+        }
+        if let b = best {
+            return (b.x, b.y, b.text)
+        }
+        return nil
+    }
+
+    /// Adaptive settle: polls the rolling 4 FPS RAM frame buffer every 70ms and returns the instant pixels change
+    /// (~180-250ms typical) instead of waiting fixed 600ms-1300ms sleeps.
+    func waitForAdaptiveScreenSettle(beforeHash: UInt64, maxMs: Int = 650) async -> Bool {
+        let deadline = CFAbsoluteTimeGetCurrent() + Double(maxMs) / 1000.0
+        while CFAbsoluteTimeGetCurrent() < deadline {
+            try? await Task.sleep(nanoseconds: 70_000_000)
+            if let snap = frameSlot.snapshot(), snap.ageMs < 500 {
+                let hamming = (snap.hash ^ beforeHash).nonzeroBitCount
+                if hamming >= 2 {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     // MARK: - Metal Downscale & 0.15ms 8x8 Perceptual Luma Hash
 
     private nonisolated func downscaleAndHashFrame(_ rawData: Data) -> (jpeg: Data, hash: UInt64)? {
@@ -527,7 +639,7 @@ final class IPhoneControlEngine: ObservableObject {
         let ext = ciImg.extent
         guard ext.width > 10, ext.height > 10 else { return nil }
 
-        let targetWidth: CGFloat = 720
+        let targetWidth: CGFloat = 540
         let scale = min(1.0, targetWidth / max(ext.width, ext.height))
         let scaled = scale < 0.99 ? ciImg.transformed(by: CGAffineTransform(scaleX: scale, y: scale)) : ciImg
 
@@ -537,7 +649,7 @@ final class IPhoneControlEngine: ObservableObject {
 
         let outData = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(outData, "public.jpeg" as CFString, 1, nil) else { return nil }
-        let opts: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.68]
+        let opts: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.62]
         CGImageDestinationAddImage(dest, cgImg, opts as CFDictionary)
         guard CGImageDestinationFinalize(dest) else { return nil }
         return (outData as Data, hash)

@@ -177,8 +177,8 @@ final class AlarmWatchdog: ObservableObject {
         for wave in 0..<5 {
             let fireIn = max(1.0, baseDelay + Double(wave * 12))
             let content = UNMutableNotificationContent()
-            content.title = wave == 0 ? "⏰ Alarm, Sir!" : "⏰ Ringing (\(wave + 1)/5) — \(title)"
-            content.body = "\(title) · Tap to open Leo or say 'Alarm off'"
+            content.title = wave == 0 ? "LEO · REMINDER" : "LEO · REMINDER (\(wave + 1)/5)"
+            content.body = "\(title) — Tap to open Leo or say \"Alarm off\"."
             content.sound = UNNotificationSound(named: UNNotificationSoundName(Self.customNotificationSoundName))
             if #available(iOS 15.0, *) {
                 content.interruptionLevel = .timeSensitive

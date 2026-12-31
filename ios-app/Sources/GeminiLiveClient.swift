@@ -231,8 +231,10 @@ final class GeminiLiveClient: ObservableObject {
     var onAutoOpenStoryCard: ((LeoRawSourceCard) -> Void)?
     var onReturnToHome: (() -> Void)?
     var onOpenEmailVault: (() -> Void)?
+    var onCloseEmailVault: (() -> Void)?
     var onClientAction: (([String: Any]) -> Void)?
     var isLaptopMirrorCurrentlyOpen: Bool = false
+    var isVaultCurrentlyOpen: Bool = false
 
     var isSpeakingOrFetching: Bool {
         audioEngine.isModelSpeaking || isToolCallInFlight
@@ -2027,7 +2029,22 @@ final class GeminiLiveClient: ObservableObject {
                 if wantsHome {
                     clearRawSourceCards()
                     isLaptopMirrorCurrentlyOpen = false
+                    isVaultCurrentlyOpen = false
                     onReturnToHome?()
+                }
+                // Hands-Free Leo Vault Close Voice Trigger (instant 0ms close on any natural close phrase!)
+                if isVaultCurrentlyOpen {
+                    let lcVault = currentUserTurn.lowercased()
+                    let wantsVaultClose = lcVault.contains("close") || lcVault.contains("moodu") || lcVault.contains("off pannu") || lcVault.contains("hide") || lcVault.contains("exit") || lcVault.contains("back")
+                    let mentionsVault = lcVault.contains("vault") || lcVault.contains("wall") || lcVault.contains("suite") || lcVault.contains("settings")
+                    if (wantsVaultClose && mentionsVault) ||
+                       lcVault.contains("close vault") || lcVault.contains("vault close") ||
+                       lcVault.contains("close leo vault") || lcVault.contains("leo vault close") ||
+                       lcVault.contains("vault moodu") || lcVault.contains("close pannu") ||
+                       lcVault.contains("close pannidu") || lcVault.contains("moodu") {
+                        isVaultCurrentlyOpen = false
+                        onCloseEmailVault?()
+                    }
                 }
                 // Hands-Free Laptop Screen Mirror Close Voice Trigger (`v7.4.0` — instant 0ms close on any natural close phrase!)
                 if isLaptopMirrorCurrentlyOpen {
@@ -2656,7 +2673,11 @@ final class GeminiLiveClient: ObservableObject {
                     isLaptopMirrorCurrentlyOpen = false
                     onCloseLaptopMirror?()
                 } else if cType == "open_email_vault" {
+                    isVaultCurrentlyOpen = true
                     onOpenEmailVault?()
+                } else if cType == "close_email_vault" {
+                    isVaultCurrentlyOpen = false
+                    onCloseEmailVault?()
                 } else if cType == "switch_voice" {
                     let nextV = (clientAction["voice"] as? String) ?? "Charon"
                     let nextP = (clientAction["persona"] as? String) ?? "JARVIS"
