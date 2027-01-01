@@ -296,9 +296,11 @@ final class IPhoneControlEngine: ObservableObject {
     }
 
     func checkVPNStatus() async -> Bool {
-        let connected = await LocalDevVPNProbe.checkConnected()
+        let connected = await LocalDevVPNProbe.checkConnected(timeoutMs: 300)
         vpnConnected = connected
-        lastStatusMessage = connected ? "LocalDevVPN Connected (10.7.0.1)" : "LocalDevVPN OFF — turn on LocalDevVPN"
+        lastStatusMessage = connected
+            ? "LocalDevVPN Connected (10.7.0.1)"
+            : "LocalDevVPN OFF — disable Clash Mi / other VPNs in Settings -> VPN, then enable LocalDevVPN"
         return connected
     }
 
@@ -310,15 +312,16 @@ final class IPhoneControlEngine: ObservableObject {
         }
     }
 
-    /// Starts Always-On Eyes (v14.1) + Zero-Laptop Cloud Command Relay (`/ws/iphone-standalone`):
-    /// Uses 0.15ms 8x8 perceptual luma hash with adaptive zero-lag cadence (yields immediately during commands!)
-    /// so LocalDevVPN adds zero thermal throttle, zero battery spike, and zero latency!
+    /// Starts Zero-Lag On-Demand Mode (v7.8.1):
+    /// NEVER floods Gemini Live's audio WebSocket with continuous background video frames (which caused voice
+    /// stutters, freezes, and LocalDevVPN contention!). Only starts the lightweight idle `/ws/iphone-standalone`
+    /// command relay so 100% of CPU & bandwidth stays dedicated to silky-smooth continuous voice!
+    /// Screen frames are captured strictly on-demand when a tool explicitly needs the screen.
     func startAlwaysOnEyes() {
-        startLiveStream(leaseSeconds: 60 * 60 * 12) // Continuous while Active; stopped immediately on Standby/Call/Disconnect
         startStandaloneCloudRelay()
     }
 
-    /// Starts the adaptive continuous loopback stream (local RAM ring buffer -> live frames into Gemini Live).
+    /// Starts the adaptive continuous loopback stream ONLY if explicitly invoked (never on normal voice wake!).
     func startLiveStream(leaseSeconds: TimeInterval = 25) {
         idleAutoStopDeadline = max(idleAutoStopDeadline, CFAbsoluteTimeGetCurrent() + leaseSeconds)
         guard streamTask == nil else { return }
@@ -326,22 +329,34 @@ final class IPhoneControlEngine: ObservableObject {
             lastStatusMessage = "Import your SideStore pairing file in Vault first"
             return
         }
-        isStreamingLive = true
-        lastStatusMessage = "Always-On Eyes Active"
-
-        streamTask = Task { [weak self] in
+        streamTask = Task.detached(priority: .utility) { [weak self] in
+            // Verify LocalDevVPN is actually ON before ever touching 10.7.0.1 loopback!
+            let vpnOk = await LocalDevVPNProbe.checkConnected(timeoutMs: 250)
+            guard vpnOk else {
+                await MainActor.run { [weak self] in
+                    self?.vpnConnected = false
+                    self?.isStreamingLive = false
+                    self?.streamTask = nil
+                    self?.lastStatusMessage = "LocalDevVPN OFF (turn off other VPNs like Clash Mi first)"
+                }
+                return
+            }
+            await MainActor.run { [weak self] in
+                self?.vpnConnected = true
+                self?.isStreamingLive = true
+                self?.lastStatusMessage = "On-Demand Screen Ready (10.7.0.1)"
+            }
             var lastBrainPushAt: CFAbsoluteTime = 0
             var lastSentHash: UInt64 = 0
             var hasSentOnce = false
             var staticStreak = 0
             while !Task.isCancelled {
                 guard let self = self else { break }
-                if CFAbsoluteTimeGetCurrent() > self.idleAutoStopDeadline {
-                    break
-                }
-                // Yield workerQueue immediately whenever an interactive command is executing (0ms contention!)
-                if self.isExecutingCommand {
-                    try? await Task.sleep(nanoseconds: 180_000_000)
+                let expired = await MainActor.run { CFAbsoluteTimeGetCurrent() > self.idleAutoStopDeadline }
+                if expired { break }
+                let busy = await MainActor.run { self.isExecutingCommand }
+                if busy {
+                    try? await Task.sleep(nanoseconds: 250_000_000)
                     continue
                 }
                 if let rawPng = await self.captureSingleFrameOverLoopback(),
@@ -351,24 +366,21 @@ final class IPhoneControlEngine: ObservableObject {
                     let hamming = (processed.hash ^ lastSentHash).nonzeroBitCount
                     let screenChanged = !hasSentOnce || hamming >= 2
                     staticStreak = screenChanged ? 0 : min(staticStreak + 1, 20)
-                    let minInterval: CFAbsoluteTime = screenChanged ? 0.55 : 3.5
+                    let minInterval: CFAbsoluteTime = screenChanged ? 0.90 : 4.5
                     if now - lastBrainPushAt >= minInterval {
                         lastBrainPushAt = now
                         lastSentHash = processed.hash
                         hasSentOnce = true
-                        self.onLiveFrameForBrain?(processed.jpeg)
+                        await MainActor.run { self.onLiveFrameForBrain?(processed.jpeg) }
                     }
                 }
-                let thermal = ProcessInfo.processInfo.thermalState
-                let sleepNs: UInt64 = (thermal == .serious || thermal == .critical)
-                    ? 1_400_000_000
-                    : (staticStreak >= 3 ? 1_200_000_000 : 620_000_000)
+                let sleepNs: UInt64 = staticStreak >= 2 ? 1_800_000_000 : 900_000_000
                 try? await Task.sleep(nanoseconds: sleepNs)
             }
             await MainActor.run { [weak self] in
                 self?.isStreamingLive = false
                 self?.streamTask = nil
-                self?.lastStatusMessage = "Eyes paused (Standby · 0% battery)"
+                self?.lastStatusMessage = "Idle (0% battery)"
             }
         }
     }
@@ -389,22 +401,26 @@ final class IPhoneControlEngine: ObservableObject {
     func startStandaloneCloudRelay() {
         guard hasPairingFile else { return }
         guard relayTask == nil else { return }
-        relayTask = Task { [weak self] in
-            var backoffSec: UInt64 = 1
+        relayTask = Task.detached(priority: .utility) { [weak self] in
+            var backoffSec: UInt64 = 2
             while !Task.isCancelled {
                 guard let self = self else { break }
-                let vpnOk = await LocalDevVPNProbe.checkConnected(timeoutMs: 400)
+                let vpnOk = await LocalDevVPNProbe.checkConnected(timeoutMs: 250)
                 await MainActor.run { self.vpnConnected = vpnOk }
                 guard vpnOk else {
-                    try? await Task.sleep(nanoseconds: 4_000_000_000)
+                    // LocalDevVPN is OFF: stay completely quiet (20s sleep) so we NEVER contend with voice/CPU!
+                    try? await Task.sleep(nanoseconds: 20_000_000_000)
                     continue
                 }
 
-                let base = LeoAPI.shared.baseURL
+                let (baseUrlRaw, tokenOpt) = await MainActor.run {
+                    (LeoAPI.shared.baseURL, LeoAPI.shared.savedSessionToken)
+                }
+                let base = baseUrlRaw
                     .replacingOccurrences(of: "https://", with: "wss://")
                     .replacingOccurrences(of: "http://", with: "ws://")
-                var qs = "vpn=1&v=7.8.0"
-                if let tok = LeoAPI.shared.savedSessionToken,
+                var qs = "vpn=1&v=7.8.1"
+                if let tok = tokenOpt,
                    let enc = tok.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
                     qs += "&leo_token=\(enc)"
                 }
@@ -418,20 +434,20 @@ final class IPhoneControlEngine: ObservableObject {
                 let session = URLSession(configuration: cfg)
                 var req = URLRequest(url: url)
                 req.timeoutInterval = 15
-                if let tok = LeoAPI.shared.savedSessionToken {
+                if let tok = tokenOpt {
                     req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
                 }
 
                 let ws = session.webSocketTask(with: req)
                 await MainActor.run { self.activeRelaySocket = ws }
                 ws.resume()
-                backoffSec = 1
+                backoffSec = 2
 
                 // Announce zero-laptop capability + known app map immediately
                 let hello: [String: Any] = [
                     "type": "hello",
                     "vpnReady": true,
-                    "appVersion": "7.8.0",
+                    "appVersion": "7.8.1",
                     "installedApps": Array(Self.bundleIdMap.keys).sorted()
                 ]
                 if let hd = try? JSONSerialization.data(withJSONObject: hello),
