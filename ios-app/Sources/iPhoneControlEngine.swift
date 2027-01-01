@@ -476,7 +476,7 @@ final class IPhoneControlEngine: ObservableObject {
                 let base = baseUrlRaw
                     .replacingOccurrences(of: "https://", with: "wss://")
                     .replacingOccurrences(of: "http://", with: "ws://")
-                var qs = "vpn=1&v=7.8.6"
+                var qs = "vpn=1&v=7.8.7"
                 if let tok = tokenOpt,
                    let enc = tok.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
                     qs += "&leo_token=\(enc)"
@@ -504,7 +504,7 @@ final class IPhoneControlEngine: ObservableObject {
                 let hello: [String: Any] = [
                     "type": "hello",
                     "vpnReady": true,
-                    "appVersion": "7.8.6",
+                    "appVersion": "7.8.7",
                     "installedApps": Array(Self.bundleIdMap.keys).sorted()
                 ]
                 if let hd = try? JSONSerialization.data(withJSONObject: hello),
@@ -606,8 +606,18 @@ final class IPhoneControlEngine: ObservableObject {
         return wav
     }
 
-    /// Called when Instagram Reels / YouTube / Spotify interrupts Leo's `.playAndRecord` voice session:
-    /// Hands off to a 0%-volume `.playback` + `.mixWithOthers` keepalive so media plays with full normal sound
+    static var onPrepareForBackgroundAppLaunch: ((Bool) -> Void)?
+
+    private static let mediaAudioBundleIds: Set<String> = [
+        "com.burbn.instagram", "com.google.ios.youtube", "com.spotify.client",
+        "com.netflix.Netflix", "in.startv.hotstar", "com.amazon.aiv.AIVApp",
+        "com.apple.Music", "com.apple.tv", "com.apple.podcasts", "com.apple.camera",
+        "com.zhiliaoapp.musically", "com.toyopagroup.picaboo"
+    ]
+
+    /// Called when Instagram Reels / YouTube / Spotify interrupts Leo's `.playAndRecord` voice session,
+    /// OR proactively in foreground right before `launch_app` switches to another app:
+    /// Hands off to a 0.01-vol zero-PCM `.playback` + `.mixWithOthers` keepalive so media plays with full normal sound
     /// while iOS keeps `/ws/iphone-standalone` 100% awake in the background for LocalDevVPN!
     func keepStandaloneAliveDuringMediaPlayback() {
         guard hasPairingFile else { return }
@@ -691,7 +701,7 @@ final class IPhoneControlEngine: ObservableObject {
             let vpnOk = await LocalDevVPNProbe.checkConnected(timeoutMs: 350)
             return [
                 "ok": vpnOk,
-                "version": "7.8.6-standalone",
+                "version": "7.8.7-standalone",
                 "connected": vpnOk,
                 "conn": "LocalDevVPN-10.7.0.1",
                 "cursorX": cursorX,
@@ -753,12 +763,19 @@ final class IPhoneControlEngine: ObservableObject {
         var extraErr: String? = nil
 
         if act == "launch_app" {
-            // Keep `/ws/iphone-standalone` alive across foreground -> background transition when launching media apps!
-            self.startBackgroundRelayKeepalive()
-            let bgId = UIApplication.shared.beginBackgroundTask(withName: "LeoStandaloneLaunch") {}
-            defer { if bgId != .invalid { UIApplication.shared.endBackgroundTask(bgId) } }
             let key = target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let bid = Self.bundleIdMap[key] ?? (key.contains(".") ? target : "")
+            if !bid.isEmpty && !bid.hasPrefix("com.praveen.leo") {
+                // Switch to `.playback + .mixWithOthers` WHILE STILL IN FOREGROUND before switching apps!
+                let isMedia = Self.mediaAudioBundleIds.contains(bid)
+                Self.onPrepareForBackgroundAppLaunch?(isMedia)
+                self.keepStandaloneAliveDuringMediaPlayback()
+                try? await Task.sleep(nanoseconds: 70_000_000)
+            } else {
+                self.startBackgroundRelayKeepalive()
+            }
+            let bgId = UIApplication.shared.beginBackgroundTask(withName: "LeoStandaloneLaunch") {}
+            defer { if bgId != .invalid { UIApplication.shared.endBackgroundTask(bgId) } }
             if !bid.isEmpty {
                 let r = await launchAppOverLoopback(bundleId: bid)
                 execOk = r.ok
@@ -972,12 +989,18 @@ final class IPhoneControlEngine: ObservableObject {
         }
 
         if act == "launch_app" {
-            // Keep `/ws/iphone-standalone` alive across foreground -> background transition when launching media apps!
-            self.startBackgroundRelayKeepalive()
-            let bgId = UIApplication.shared.beginBackgroundTask(withName: "LeoStandaloneLaunch") {}
-            defer { if bgId != .invalid { UIApplication.shared.endBackgroundTask(bgId) } }
             let key = target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let bundleId = Self.bundleIdMap[key] ?? (key.contains(".") ? target : "")
+            if !bundleId.isEmpty && !bundleId.hasPrefix("com.praveen.leo") {
+                let isMedia = Self.mediaAudioBundleIds.contains(bundleId)
+                Self.onPrepareForBackgroundAppLaunch?(isMedia)
+                self.keepStandaloneAliveDuringMediaPlayback()
+                try? await Task.sleep(nanoseconds: 70_000_000)
+            } else {
+                self.startBackgroundRelayKeepalive()
+            }
+            let bgId = UIApplication.shared.beginBackgroundTask(withName: "LeoStandaloneLaunch") {}
+            defer { if bgId != .invalid { UIApplication.shared.endBackgroundTask(bgId) } }
             if hasPairingFile && !bundleId.isEmpty {
                 let vpnOk = await checkVPNStatus()
                 if vpnOk {

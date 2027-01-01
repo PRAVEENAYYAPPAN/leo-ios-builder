@@ -14,8 +14,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.praveen.leo
         PRODUCT_NAME: Leo
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        MARKETING_VERSION: "7.8.6"
-        CURRENT_PROJECT_VERSION: "47"
+        MARKETING_VERSION: "7.8.7"
+        CURRENT_PROJECT_VERSION: "48"
         SWIFT_VERSION: "5.9"
         SWIFT_INCLUDE_PATHS: "$(SRCROOT)/Vendor/idevice"
         HEADER_SEARCH_PATHS: "$(SRCROOT)/Vendor/idevice"
@@ -30,8 +30,8 @@ targets:
       path: Info.plist
       properties:
         CFBundleDisplayName: Leo
-        CFBundleShortVersionString: "7.8.6"
-        CFBundleVersion: "47"
+        CFBundleShortVersionString: "7.8.7"
+        CFBundleVersion: "48"
         UIUserInterfaceStyle: Dark
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:

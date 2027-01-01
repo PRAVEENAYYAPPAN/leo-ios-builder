@@ -582,6 +582,20 @@ final class LeoAudioEngine {
         captureAccumulator.removeAll(keepingCapacity: true)
     }
 
+    /// Stops VPIO `.voiceChat` engine cleanly WITHOUT deactivating AVAudioSession so
+    /// IPhoneControlEngine can switch to `.playback + .mixWithOthers` while still in foreground!
+    func pauseEngineForBackgroundMixHandoff() {
+        engineLifecycleLock.lock()
+        flushPlayback()
+        captureAccumulator.removeAll(keepingCapacity: true)
+        engine.inputNode.removeTap(onBus: 0)
+        playerNode.stop()
+        if engine.isRunning {
+            engine.stop()
+        }
+        engineLifecycleLock.unlock()
+    }
+
     /// Schedules a tiny 20ms silent PCM frame on playerNode right after graph start so iOS immediately
     /// grants active background `.audio` execution after a cellular/CallKit phone call ends!
     private func scheduleSilentBackgroundKeepAlivePulse() {

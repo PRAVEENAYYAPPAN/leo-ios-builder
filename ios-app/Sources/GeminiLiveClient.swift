@@ -463,6 +463,9 @@ final class GeminiLiveClient: ObservableObject {
             }
         }
         let detector = self.localWakeDetector
+        IPhoneControlEngine.onPrepareForBackgroundAppLaunch = { [weak self] isMediaApp in
+            self?.handOffAudioForBackgroundStandaloneRelay(forceForMediaApp: isMediaApp)
+        }
         audioEngine.onRawInputBuffer = { buf in
             detector.appendAudioBuffer(buf)
         }
@@ -836,6 +839,7 @@ final class GeminiLiveClient: ObservableObject {
         // If interrupted by media playback (Instagram Reels / YouTube / Spotify — NOT a cellular call),
         // hand off to silent `.mixWithOthers` keepalive so LocalDevVPN `/ws/iphone-standalone` stays live in background!
         if !callObserverBridge.hasActiveCall {
+            audioEngine.pauseEngineForBackgroundMixHandoff()
             IPhoneControlEngine.shared.keepStandaloneAliveDuringMediaPlayback()
         }
         UIApplication.shared.isIdleTimerDisabled = false
@@ -845,6 +849,32 @@ final class GeminiLiveClient: ObservableObject {
         modelCaption = ""
         statusNote = "Paused while video/call is active"
         startInterruptionRecoveryPoller()
+    }
+
+    /// Called WHILE LEO IS STILL IN FOREGROUND right before switching to another app (Instagram, YouTube, Spotify, etc.)
+    /// or transitioning to `.inactive` in standby: tears down the non-mixing `.voiceChat` audio engine and hands off
+    /// to `.playback + .mixWithOthers` silent keepalive BEFORE iOS moves Leo to background, so media playback in
+    /// other apps NEVER interrupts or suspends `/ws/iphone-standalone`!
+    func handOffAudioForBackgroundStandaloneRelay(forceForMediaApp: Bool = false) {
+        guard !callObserverBridge.hasActiveCall else { return }
+        guard IPhoneControlEngine.shared.hasPairingFile else { return }
+        if state == .active && !forceForMediaApp {
+            return
+        }
+        if state == .active {
+            wasActiveBeforeInterruption = true
+            pausedByInterruption = true
+            keepaliveTask?.cancel()
+            keepaliveTask = nil
+            webSocket?.cancel(with: .normalClosure, reason: nil)
+            webSocket = nil
+            state = .standby
+            audioEngine.localWakeOnlyMode = true
+        }
+        localWakeDetector.stop()
+        localWakeActive = false
+        audioEngine.pauseEngineForBackgroundMixHandoff()
+        IPhoneControlEngine.shared.keepStandaloneAliveDuringMediaPlayback()
     }
 
     private func handleAudioInterruptionEnded() {

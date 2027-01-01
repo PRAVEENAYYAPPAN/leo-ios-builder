@@ -152,6 +152,8 @@ struct ContentView: View {
                 if !live.isSpeakingOrFetching {
                     Task { await refreshAllData() }
                 }
+            } else if phase == .inactive && iphoneControl.vpnConnected && live.state != .active {
+                live.handOffAudioForBackgroundStandaloneRelay(forceForMediaApp: false)
             }
         }
         .onChange(of: showCameraVision) { isOpen in
