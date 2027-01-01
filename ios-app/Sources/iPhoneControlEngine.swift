@@ -476,7 +476,7 @@ final class IPhoneControlEngine: ObservableObject {
                 let base = baseUrlRaw
                     .replacingOccurrences(of: "https://", with: "wss://")
                     .replacingOccurrences(of: "http://", with: "ws://")
-                var qs = "vpn=1&v=7.8.7"
+                var qs = "vpn=1&v=7.8.8"
                 if let tok = tokenOpt,
                    let enc = tok.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
                     qs += "&leo_token=\(enc)"
@@ -504,7 +504,7 @@ final class IPhoneControlEngine: ObservableObject {
                 let hello: [String: Any] = [
                     "type": "hello",
                     "vpnReady": true,
-                    "appVersion": "7.8.7",
+                    "appVersion": "7.8.8",
                     "installedApps": Array(Self.bundleIdMap.keys).sorted()
                 ]
                 if let hd = try? JSONSerialization.data(withJSONObject: hello),
@@ -514,7 +514,25 @@ final class IPhoneControlEngine: ObservableObject {
 
                 let hbTask = Task {
                     while !Task.isCancelled {
-                        try? await Task.sleep(nanoseconds: 25_000_000_000)
+                        try? await Task.sleep(nanoseconds: 12_000_000_000)
+                        if Task.isCancelled { break }
+                        let pingOk: Bool = await withCheckedContinuation { cont in
+                            var done = false
+                            ws.sendPing { err in
+                                guard !done else { return }
+                                done = true
+                                cont.resume(returning: err == nil)
+                            }
+                            DispatchQueue.global().asyncAfter(deadline: .now() + 4.0) {
+                                guard !done else { return }
+                                done = true
+                                cont.resume(returning: false)
+                            }
+                        }
+                        if !pingOk {
+                            ws.cancel(with: .goingAway, reason: nil)
+                            break
+                        }
                         let hb: [String: Any] = ["type": "heartbeat", "vpnReady": true, "ts": Int(Date().timeIntervalSince1970 * 1000)]
                         if let d = try? JSONSerialization.data(withJSONObject: hb),
                            let s = String(data: d, encoding: .utf8) {
@@ -701,7 +719,7 @@ final class IPhoneControlEngine: ObservableObject {
             let vpnOk = await LocalDevVPNProbe.checkConnected(timeoutMs: 350)
             return [
                 "ok": vpnOk,
-                "version": "7.8.7-standalone",
+                "version": "7.8.8-standalone",
                 "connected": vpnOk,
                 "conn": "LocalDevVPN-10.7.0.1",
                 "cursorX": cursorX,
@@ -1501,7 +1519,10 @@ final class IPhoneControlEngine: ObservableObject {
                 guard let uhPtr = warmSession.uhidClient else { continue }
                 var uhErr: UnsafeMutablePointer<IdeviceFfiError>? = nil
                 if action == "press_key" {
-                    let code: UInt16 = target.contains("back") ? 42 : (target.contains("esc") ? 41 : 40)
+                    let lower = target.lowercased()
+                    let code: UInt16 = (lower.contains("caps") || lower.contains("lang") || lower.contains("switch"))
+                        ? 0x39
+                        : (lower.contains("back") ? 42 : (lower.contains("esc") ? 41 : 40))
                     uhErr = leo_uhid_key(uhPtr, code)
                 } else if action == "clear_text" {
                     // Deterministic clear: snap to end (Right Arrow) -> 120 crisp 8ms Backspace taps (~2.0s, clears even 5-line drafts regardless of key-repeat!)
