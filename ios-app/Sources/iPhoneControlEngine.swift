@@ -184,6 +184,7 @@ final class IPhoneControlEngine: ObservableObject {
         "reminders": "com.apple.reminders",
         "photos": "com.apple.mobileslideshow",
         "gallery": "com.apple.mobileslideshow",
+        "google photos": "com.google.photos",
         "camera": "com.apple.camera",
         "messages": "com.apple.MobileSMS",
         "imessage": "com.apple.MobileSMS",
@@ -198,6 +199,9 @@ final class IPhoneControlEngine: ObservableObject {
         "google maps": "com.google.Maps",
         "apple maps": "com.apple.Maps",
         "files": "com.apple.DocumentsApp",
+        "drive": "com.google.Drive",
+        "google drive": "com.google.Drive",
+        "chatgpt": "com.openai.chat",
         "clock": "com.apple.mobiletimer",
         "weather": "com.apple.weather",
         "app store": "com.apple.AppStore",
@@ -208,6 +212,7 @@ final class IPhoneControlEngine: ObservableObject {
         "rapido": "bike.rapido.customer",
         "abhibus": "com.Abhibus.abhibus1",
         "abhi bus": "com.Abhibus.abhibus1",
+        "airtel": "com.BhartiMobile.myairtel",
         "ticketnew": "com.orbgen.ticketnew",
         "bookmyshow": "com.bt.bms",
         "uber": "com.ubercab.UberClient",
@@ -215,17 +220,59 @@ final class IPhoneControlEngine: ObservableObject {
         "amazon": "com.amazon.AmazonIN",
         "flipkart": "com.appflipkart.flipkart",
         "linkedin": "com.linkedin.LinkedIn",
-        "naukri": "naukriApp.appModules.login",
+        "naukri": "com.earlysail.naukri",
         "indeed": "com.indeed.JobSearch",
+        "indeed jobs": "com.indeed.JobSearch",
         "gpay": "com.google.paisa",
         "google pay": "com.google.paisa",
         "phonepe": "com.phonepe.PhonePeApp",
         "paytm": "com.one97.paytm",
         "tmb": "com.tmb.mbank",
+        "tmb mbank": "com.tmb.mbank",
+        "dns changer": "com.burakgon.dnschanger",
         "chess": "com.chess.iphone",
-        "clash mi": "com.mihomo.clashmi",
-        "sidestore": "com.SideStore.SideStore",
-        "localdevvpn": "com.stossy11.LocalDevVPN"
+        "clash mi": "com.nebula.clashmi",
+        "sidestore": "com.SideStore.SideStore.KGC3MGP8L4",
+        "leo": "com.praveen.leo.2YVYFF458Z",
+        "localdevvpn": "com.stossy11.LocalDevVPN",
+        "terabox": "com.dubox.drive",
+        "umang": "in.gov.umang.negd.g2c",
+        "diskwala": "com.diskwala.diskwalaapp",
+        "authenticator": "com.oracle.idm.mobileauthenticator",
+        "hip": "com.smartanuj.hideitpro",
+        "aadhaarfacerd": "in.gov.uidai.facerd.iOS",
+        "books": "com.apple.iBooks",
+        "compass": "com.apple.compass",
+        "find my": "com.apple.findmy",
+        "fitness": "com.apple.Fitness",
+        "freeform": "com.apple.freeform",
+        "games": "com.apple.games",
+        "health": "com.apple.Health",
+        "home": "com.apple.Home",
+        "itunes store": "com.apple.MobileStore",
+        "journal": "com.apple.journal",
+        "magnifier": "com.apple.Magnifier",
+        "measure": "com.apple.measure",
+        "music": "com.apple.Music",
+        "apple music": "com.apple.Music",
+        "news": "com.apple.news",
+        "apple news": "com.apple.news",
+        "passwords": "com.apple.Passwords",
+        "podcasts": "com.apple.podcasts",
+        "preview": "com.apple.Preview",
+        "shortcuts": "com.apple.shortcuts",
+        "stocks": "com.apple.stocks",
+        "tips": "com.apple.tips",
+        "translate": "com.apple.Translate",
+        "tv": "com.apple.tv",
+        "apple tv": "com.apple.tv",
+        "voice memos": "com.apple.VoiceMemos",
+        "wallet": "com.apple.Passbook",
+        "watch": "com.apple.Bridge",
+        "feedback": "com.apple.appleseed.FeedbackAssistant",
+        "field test": "com.apple.FTMInternal",
+        "xcode previews": "com.apple.PreviewShell",
+        "continuity": "com.apple.sidecar"
     ]
 
     /// Pre-warms the persistent 10.7.0.1 CoreDevice/RSD loopback tunnel in the background so the very first
@@ -419,7 +466,7 @@ final class IPhoneControlEngine: ObservableObject {
                 let base = baseUrlRaw
                     .replacingOccurrences(of: "https://", with: "wss://")
                     .replacingOccurrences(of: "http://", with: "ws://")
-                var qs = "vpn=1&v=7.8.3"
+                var qs = "vpn=1&v=7.8.4"
                 if let tok = tokenOpt,
                    let enc = tok.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
                     qs += "&leo_token=\(enc)"
@@ -447,7 +494,7 @@ final class IPhoneControlEngine: ObservableObject {
                 let hello: [String: Any] = [
                     "type": "hello",
                     "vpnReady": true,
-                    "appVersion": "7.8.3",
+                    "appVersion": "7.8.4",
                     "installedApps": Array(Self.bundleIdMap.keys).sorted()
                 ]
                 if let hd = try? JSONSerialization.data(withJSONObject: hello),
@@ -536,7 +583,7 @@ final class IPhoneControlEngine: ObservableObject {
             let vpnOk = await LocalDevVPNProbe.checkConnected(timeoutMs: 350)
             return [
                 "ok": vpnOk,
-                "version": "7.8.3-standalone",
+                "version": "7.8.4-standalone",
                 "connected": vpnOk,
                 "conn": "LocalDevVPN-10.7.0.1",
                 "cursorX": cursorX,
@@ -1318,10 +1365,10 @@ final class IPhoneControlEngine: ObservableObject {
                     let code: UInt16 = target.contains("back") ? 42 : (target.contains("esc") ? 41 : 40)
                     uhErr = leo_uhid_key(uhPtr, code)
                 } else if action == "clear_text" {
-                    uhErr = leo_uhid_key_repeat(uhPtr, 0x4F, 1, 550, 20)
-                    if uhErr == nil { uhErr = leo_uhid_key_repeat(uhPtr, 0x4F, 18, 16, 16) }
-                    if uhErr == nil { uhErr = leo_uhid_key_repeat(uhPtr, 0x2A, 1, 2200, 30) }
-                    if uhErr == nil { uhErr = leo_uhid_key_repeat(uhPtr, 0x2A, 24, 16, 16) }
+                    // Deterministic clear: snap to end (Right Arrow) -> 120 crisp 8ms Backspace taps (~2.0s, clears even 5-line drafts regardless of key-repeat!)
+                    uhErr = leo_uhid_key_repeat(uhPtr, 0x4F, 1, 450, 15)
+                    if uhErr == nil { uhErr = leo_uhid_key_repeat(uhPtr, 0x4F, 24, 10, 10) }
+                    if uhErr == nil { uhErr = leo_uhid_key_repeat(uhPtr, 0x2A, 120, 8, 8) }
                 } else if action == "edit_append" {
                     let raw = target.hasPrefix("b64:") ? (Data(base64Encoded: String(target.dropFirst(4))).flatMap { String(data: $0, encoding: .utf8) } ?? target) : target
                     uhErr = leo_uhid_key_repeat(uhPtr, 0x4F, 1, 550, 20)
@@ -1386,11 +1433,11 @@ final class IPhoneControlEngine: ObservableObject {
             case "swipe_back":
                 err = leo_indigo_drag(ihPtr, 0.008, 0.50, 0.88, 0.50, 14, 220, 2)
             case "scroll":
-                if target == "up" {
+                if target.contains("up") {
                     err = leo_indigo_drag(ihPtr, 0.73, 0.25, 0.73, 0.75, 16, 240, 0)
-                } else if target == "left" {
+                } else if target.contains("left") {
                     err = leo_indigo_drag(ihPtr, 0.86, 0.77, 0.14, 0.77, 14, 220, 0)
-                } else if target == "right" {
+                } else if target.contains("right") {
                     err = leo_indigo_drag(ihPtr, 0.14, 0.77, 0.86, 0.77, 14, 220, 0)
                 } else {
                     err = leo_indigo_drag(ihPtr, 0.73, 0.72, 0.73, 0.22, 16, 240, 0)

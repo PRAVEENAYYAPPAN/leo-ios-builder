@@ -412,19 +412,26 @@ pub unsafe extern "C" fn leo_uhid_type_ascii(
                 if let Some((code, shifted)) = ascii_byte_to_hid(b) {
                     let key = KeyboardUsage::new(code).map_err(|e| uhid_err("char", e))?;
                     if shifted {
+                        // iOS backboardd requires Shift to be registered ~10ms before the shifted key!
+                        h.client
+                            .set_main_keyboard_usages(&mut h.keyboard, [lshift])
+                            .await
+                            .map_err(|e| uhid_err("shift_pre", e))?;
+                        tokio::time::sleep(Duration::from_millis(10)).await;
                         h.client
                             .set_main_keyboard_usages(&mut h.keyboard, [lshift, key])
                             .await
                             .map_err(|e| uhid_err("shift_down", e))?;
+                        tokio::time::sleep(Duration::from_millis(14)).await;
                     } else {
                         h.client
                             .set_main_keyboard_usages(&mut h.keyboard, [key])
                             .await
                             .map_err(|e| uhid_err("key_down", e))?;
+                        tokio::time::sleep(Duration::from_millis(10)).await;
                     }
-                    tokio::time::sleep(Duration::from_millis(7)).await;
                     release_keys(h).await?;
-                    tokio::time::sleep(Duration::from_millis(7)).await;
+                    tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             }
             if press_enter {
