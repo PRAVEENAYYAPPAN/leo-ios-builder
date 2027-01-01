@@ -497,7 +497,7 @@ final class IPhoneControlEngine: ObservableObject {
                 try? await Task.sleep(nanoseconds: backoffSec * 1_000_000_000)
                 backoffSec = min(backoffSec * 2, 10)
             }
-            await MainActor.run { self.relayTask = nil }
+            await MainActor.run { [weak self] in self?.relayTask = nil }
         }
     }
 
