@@ -1,5 +1,7 @@
-// Leo v13.0 On-Device Zero-Laptop IndigoHID + UniversalHID C FFI Bridge
+// Leo v13.1 On-Device Zero-Laptop IndigoHID + UniversalHID C FFI Bridge
 // Compiles directly into libidevice_ffi.a for aarch64-apple-ios over 10.7.0.1 loopback!
+// Hardened with strict Tokio timeouts so workerQueue can NEVER deadlock, and uses exact
+// empty keyboard HID reports (matching pymobiledevice3) instead of resetGestureState.
 
 use std::ptr::null_mut;
 use std::time::Duration;
@@ -26,6 +28,22 @@ pub struct LeoUhidKeyboardHandle {
     pub keyboard: MainKeyboardService,
 }
 
+async fn with_timeout<T, F>(ms: u64, label: &str, fut: F) -> Result<T, IdeviceError>
+where
+    F: std::future::Future<Output = Result<T, IdeviceError>>,
+{
+    match tokio::time::timeout(Duration::from_millis(ms), fut).await {
+        Ok(res) => res,
+        Err(_) => Err(IdeviceError::InternalError(format!(
+            "leo_hid timeout ({ms}ms) in {label}"
+        ))),
+    }
+}
+
+fn uhid_err<E: std::fmt::Debug>(ctx: &str, err: E) -> IdeviceError {
+    IdeviceError::InternalError(format!("uhid {ctx}: {err:?}"))
+}
+
 fn edge_from_u8(raw: u8) -> DigitizerEdge {
     match raw {
         1 => DigitizerEdge::Top,
@@ -48,7 +66,12 @@ pub unsafe extern "C" fn leo_indigo_connect_rsd(
     let res: Result<IndigoHidClient<Box<dyn ReadWrite>>, IdeviceError> = run_sync_local(async move {
         let provider_ref = unsafe { &mut (*provider).0 };
         let handshake_ref = unsafe { &mut (*handshake).0 };
-        IndigoHidClient::connect_rsd(provider_ref, handshake_ref).await
+        with_timeout(
+            3500,
+            "indigo_connect_rsd",
+            IndigoHidClient::connect_rsd(provider_ref, handshake_ref),
+        )
+        .await
     });
     match res {
         Ok(c) => {
@@ -81,26 +104,29 @@ pub unsafe extern "C" fn leo_indigo_tap(
     let hold = hold_ms.clamp(20, 2500) as u64;
     let res: Result<(), IdeviceError> = run_sync_local(async move {
         let client = unsafe { &mut (*handle).0 };
-        client
-            .send_digitizer(
-                (cx, cy),
-                None,
-                DigitizerEventType::Start,
-                DigitizerEdge::None,
-                DigitizerTarget::MainScreen,
-            )
-            .await?;
-        tokio::time::sleep(Duration::from_millis(hold)).await;
-        client
-            .send_digitizer(
-                (cx, cy),
-                None,
-                DigitizerEventType::End,
-                DigitizerEdge::None,
-                DigitizerTarget::MainScreen,
-            )
-            .await?;
-        Ok(())
+        with_timeout(hold + 2500, "indigo_tap", async {
+            client
+                .send_digitizer(
+                    (cx, cy),
+                    None,
+                    DigitizerEventType::Start,
+                    DigitizerEdge::None,
+                    DigitizerTarget::MainScreen,
+                )
+                .await?;
+            tokio::time::sleep(Duration::from_millis(hold)).await;
+            client
+                .send_digitizer(
+                    (cx, cy),
+                    None,
+                    DigitizerEventType::End,
+                    DigitizerEdge::None,
+                    DigitizerTarget::MainScreen,
+                )
+                .await?;
+            Ok(())
+        })
+        .await
     });
     match res {
         Ok(()) => null_mut(),
@@ -127,37 +153,41 @@ pub unsafe extern "C" fn leo_indigo_drag(
     let ex = x2.clamp(0.0, 1.0);
     let ey = y2.clamp(0.0, 1.0);
     let total_steps = steps.clamp(2, 40);
-    let step_delay = (duration_ms.clamp(40, 2000) / total_steps).max(6) as u64;
+    let dur = duration_ms.clamp(40, 2000) as u64;
+    let step_delay = (dur / (total_steps as u64)).max(6);
     let edge_enum = edge_from_u8(edge);
 
     let res: Result<(), IdeviceError> = run_sync_local(async move {
         let client = unsafe { &mut (*handle).0 };
-        for i in 0..=total_steps {
-            let t = (i as f64) / (total_steps as f64);
-            let px = sx + (ex - sx) * t;
-            let py = sy + (ey - sy) * t;
-            let ev = if i == 0 {
-                DigitizerEventType::Start
-            } else {
-                DigitizerEventType::Position
-            };
-            if i > 0 {
-                tokio::time::sleep(Duration::from_millis(step_delay)).await;
+        with_timeout(dur + 3500, "indigo_drag", async {
+            for i in 0..=total_steps {
+                let t = (i as f64) / (total_steps as f64);
+                let px = sx + (ex - sx) * t;
+                let py = sy + (ey - sy) * t;
+                let ev = if i == 0 {
+                    DigitizerEventType::Start
+                } else {
+                    DigitizerEventType::Position
+                };
+                if i > 0 {
+                    tokio::time::sleep(Duration::from_millis(step_delay)).await;
+                }
+                client
+                    .send_digitizer((px, py), None, ev, edge_enum, DigitizerTarget::MainScreen)
+                    .await?;
             }
             client
-                .send_digitizer((px, py), None, ev, edge_enum, DigitizerTarget::MainScreen)
+                .send_digitizer(
+                    (ex, ey),
+                    None,
+                    DigitizerEventType::End,
+                    edge_enum,
+                    DigitizerTarget::MainScreen,
+                )
                 .await?;
-        }
-        client
-            .send_digitizer(
-                (ex, ey),
-                None,
-                DigitizerEventType::End,
-                edge_enum,
-                DigitizerTarget::MainScreen,
-            )
-            .await?;
-        Ok(())
+            Ok(())
+        })
+        .await
     });
     match res {
         Ok(()) => null_mut(),
@@ -178,14 +208,17 @@ pub unsafe extern "C" fn leo_indigo_button(
     let hold = hold_ms.clamp(30, 1500) as u64;
     let res: Result<(), IdeviceError> = run_sync_local(async move {
         let client = unsafe { &mut (*handle).0 };
-        client
-            .send_button(usage_page, usage_code, ButtonState::Down)
-            .await?;
-        tokio::time::sleep(Duration::from_millis(hold)).await;
-        client
-            .send_button(usage_page, usage_code, ButtonState::Up)
-            .await?;
-        Ok(())
+        with_timeout(hold + 2500, "indigo_button", async {
+            client
+                .send_button(usage_page, usage_code, ButtonState::Down)
+                .await?;
+            tokio::time::sleep(Duration::from_millis(hold)).await;
+            client
+                .send_button(usage_page, usage_code, ButtonState::Up)
+                .await?;
+            Ok(())
+        })
+        .await
     });
     match res {
         Ok(()) => null_mut(),
@@ -205,13 +238,17 @@ pub unsafe extern "C" fn leo_uhid_connect_rsd(
     let res: Result<LeoUhidKeyboardHandle, IdeviceError> = run_sync_local(async move {
         let provider_ref = unsafe { &mut (*provider).0 };
         let handshake_ref = unsafe { &mut (*handshake).0 };
-        let mut client = UniversalHidServiceClient::connect_rsd(provider_ref, handshake_ref).await?;
-        let keyboard = client
-            .create_main_keyboard()
-            .await
-            .map_err(|_| IdeviceError::FfiInvalidArg)?;
-        tokio::time::sleep(Duration::from_millis(180)).await;
-        Ok(LeoUhidKeyboardHandle { client, keyboard })
+        with_timeout(3500, "uhid_connect_rsd", async {
+            let mut client =
+                UniversalHidServiceClient::connect_rsd(provider_ref, handshake_ref).await?;
+            let keyboard = client
+                .create_main_keyboard()
+                .await
+                .map_err(|e| uhid_err("create_main_keyboard", e))?;
+            tokio::time::sleep(Duration::from_millis(160)).await;
+            Ok(LeoUhidKeyboardHandle { client, keyboard })
+        })
+        .await
     });
     match res {
         Ok(h) => {
@@ -229,6 +266,13 @@ pub unsafe extern "C" fn leo_uhid_free(handle: *mut LeoUhidKeyboardHandle) {
     }
 }
 
+async fn release_keys(h: &mut LeoUhidKeyboardHandle) -> Result<(), IdeviceError> {
+    h.client
+        .set_main_keyboard_usages(&mut h.keyboard, std::iter::empty::<KeyboardUsage>())
+        .await
+        .map_err(|e| uhid_err("release_keys", e))
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn leo_uhid_paste(
     handle: *mut LeoUhidKeyboardHandle,
@@ -239,31 +283,28 @@ pub unsafe extern "C" fn leo_uhid_paste(
     }
     let res: Result<(), IdeviceError> = run_sync_local(async move {
         let h = unsafe { &mut *handle };
-        let cmd = KeyboardUsage::new(0xE3).map_err(|_| IdeviceError::FfiInvalidArg)?;
-        let key_v = KeyboardUsage::new(0x19).map_err(|_| IdeviceError::FfiInvalidArg)?;
-        h.client
-            .set_main_keyboard_usages(&mut h.keyboard, [cmd, key_v])
-            .await
-            .map_err(|_| IdeviceError::FfiInvalidArg)?;
-        tokio::time::sleep(Duration::from_millis(45)).await;
-        h.client
-            .reset_main_keyboard(&mut h.keyboard)
-            .await
-            .map_err(|_| IdeviceError::FfiInvalidArg)?;
-        if press_enter {
-            tokio::time::sleep(Duration::from_millis(60)).await;
-            let ret = KeyboardUsage::new(0x28).map_err(|_| IdeviceError::FfiInvalidArg)?;
+        with_timeout(2500, "uhid_paste", async {
+            let cmd = KeyboardUsage::new(0xE3).map_err(|e| uhid_err("cmd", e))?;
+            let key_v = KeyboardUsage::new(0x19).map_err(|e| uhid_err("key_v", e))?;
             h.client
-                .set_main_keyboard_usages(&mut h.keyboard, [ret])
+                .set_main_keyboard_usages(&mut h.keyboard, [cmd, key_v])
                 .await
-                .map_err(|_| IdeviceError::FfiInvalidArg)?;
-            tokio::time::sleep(Duration::from_millis(40)).await;
-            h.client
-                .reset_main_keyboard(&mut h.keyboard)
-                .await
-                .map_err(|_| IdeviceError::FfiInvalidArg)?;
-        }
-        Ok(())
+                .map_err(|e| uhid_err("paste_down", e))?;
+            tokio::time::sleep(Duration::from_millis(45)).await;
+            release_keys(h).await?;
+            if press_enter {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                let ret = KeyboardUsage::new(0x28).map_err(|e| uhid_err("ret", e))?;
+                h.client
+                    .set_main_keyboard_usages(&mut h.keyboard, [ret])
+                    .await
+                    .map_err(|e| uhid_err("enter_down", e))?;
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                release_keys(h).await?;
+            }
+            Ok(())
+        })
+        .await
     });
     match res {
         Ok(()) => null_mut(),
@@ -281,17 +322,17 @@ pub unsafe extern "C" fn leo_uhid_key(
     }
     let res: Result<(), IdeviceError> = run_sync_local(async move {
         let h = unsafe { &mut *handle };
-        let key = KeyboardUsage::new(hid_usage_code).map_err(|_| IdeviceError::FfiInvalidArg)?;
-        h.client
-            .set_main_keyboard_usages(&mut h.keyboard, [key])
-            .await
-            .map_err(|_| IdeviceError::FfiInvalidArg)?;
-        tokio::time::sleep(Duration::from_millis(45)).await;
-        h.client
-            .reset_main_keyboard(&mut h.keyboard)
-            .await
-            .map_err(|_| IdeviceError::FfiInvalidArg)?;
-        Ok(())
+        with_timeout(2500, "uhid_key", async {
+            let key = KeyboardUsage::new(hid_usage_code).map_err(|e| uhid_err("key", e))?;
+            h.client
+                .set_main_keyboard_usages(&mut h.keyboard, [key])
+                .await
+                .map_err(|e| uhid_err("key_down", e))?;
+            tokio::time::sleep(Duration::from_millis(45)).await;
+            release_keys(h).await?;
+            Ok(())
+        })
+        .await
     });
     match res {
         Ok(()) => null_mut(),
@@ -343,7 +384,7 @@ fn ascii_byte_to_hid(b: u8) -> Option<(u16, bool)> {
     }
 }
 
-/// Deterministic fast ASCII HID typing for iOS 16-26 (zero Cmd+V reliance, ~10ms/char!).
+/// Deterministic fast ASCII HID typing for iOS 16-26 (zero Cmd+V reliance, ~14ms/char, hard timeout).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn leo_uhid_type_ascii(
     handle: *mut LeoUhidKeyboardHandle,
@@ -357,45 +398,43 @@ pub unsafe extern "C" fn leo_uhid_type_ascii(
         Ok(s) => s.to_owned(),
         Err(_) => return ffi_err!(IdeviceError::FfiInvalidArg),
     };
+    let timeout_ms = ((text.len() as u64) * 35 + 3500).min(12_000);
     let res: Result<(), IdeviceError> = run_sync_local(async move {
         let h = unsafe { &mut *handle };
-        let lshift = KeyboardUsage::new(0xE1).map_err(|_| IdeviceError::FfiInvalidArg)?;
-        for b in text.bytes() {
-            if let Some((code, shifted)) = ascii_byte_to_hid(b) {
-                let key = KeyboardUsage::new(code).map_err(|_| IdeviceError::FfiInvalidArg)?;
-                if shifted {
-                    h.client
-                        .set_main_keyboard_usages(&mut h.keyboard, [lshift, key])
-                        .await
-                        .map_err(|_| IdeviceError::FfiInvalidArg)?;
-                } else {
-                    h.client
-                        .set_main_keyboard_usages(&mut h.keyboard, [key])
-                        .await
-                        .map_err(|_| IdeviceError::FfiInvalidArg)?;
+        with_timeout(timeout_ms, "uhid_type_ascii", async {
+            let lshift = KeyboardUsage::new(0xE1).map_err(|e| uhid_err("lshift", e))?;
+            for b in text.bytes() {
+                if let Some((code, shifted)) = ascii_byte_to_hid(b) {
+                    let key = KeyboardUsage::new(code).map_err(|e| uhid_err("char", e))?;
+                    if shifted {
+                        h.client
+                            .set_main_keyboard_usages(&mut h.keyboard, [lshift, key])
+                            .await
+                            .map_err(|e| uhid_err("shift_down", e))?;
+                    } else {
+                        h.client
+                            .set_main_keyboard_usages(&mut h.keyboard, [key])
+                            .await
+                            .map_err(|e| uhid_err("key_down", e))?;
+                    }
+                    tokio::time::sleep(Duration::from_millis(7)).await;
+                    release_keys(h).await?;
+                    tokio::time::sleep(Duration::from_millis(7)).await;
                 }
-                tokio::time::sleep(Duration::from_millis(8)).await;
-                h.client
-                    .reset_main_keyboard(&mut h.keyboard)
-                    .await
-                    .map_err(|_| IdeviceError::FfiInvalidArg)?;
-                tokio::time::sleep(Duration::from_millis(8)).await;
             }
-        }
-        if press_enter {
-            tokio::time::sleep(Duration::from_millis(120)).await;
-            let ret = KeyboardUsage::new(0x28).map_err(|_| IdeviceError::FfiInvalidArg)?;
-            h.client
-                .set_main_keyboard_usages(&mut h.keyboard, [ret])
-                .await
-                .map_err(|_| IdeviceError::FfiInvalidArg)?;
-            tokio::time::sleep(Duration::from_millis(45)).await;
-            h.client
-                .reset_main_keyboard(&mut h.keyboard)
-                .await
-                .map_err(|_| IdeviceError::FfiInvalidArg)?;
-        }
-        Ok(())
+            if press_enter {
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                let ret = KeyboardUsage::new(0x28).map_err(|e| uhid_err("ret", e))?;
+                h.client
+                    .set_main_keyboard_usages(&mut h.keyboard, [ret])
+                    .await
+                    .map_err(|e| uhid_err("enter_down", e))?;
+                tokio::time::sleep(Duration::from_millis(45)).await;
+                release_keys(h).await?;
+            }
+            Ok(())
+        })
+        .await
     });
     match res {
         Ok(()) => null_mut(),
@@ -418,22 +457,23 @@ pub unsafe extern "C" fn leo_uhid_key_repeat(
     let repeats = count.min(180);
     let hold = hold_ms.clamp(8, 2500) as u64;
     let gap = gap_ms.clamp(8, 200) as u64;
+    let timeout_ms = ((repeats as u64) * (hold + gap) + 3000).min(10_000);
     let res: Result<(), IdeviceError> = run_sync_local(async move {
         let h = unsafe { &mut *handle };
-        let key = KeyboardUsage::new(hid_usage_code).map_err(|_| IdeviceError::FfiInvalidArg)?;
-        for _ in 0..repeats {
-            h.client
-                .set_main_keyboard_usages(&mut h.keyboard, [key])
-                .await
-                .map_err(|_| IdeviceError::FfiInvalidArg)?;
-            tokio::time::sleep(Duration::from_millis(hold)).await;
-            h.client
-                .reset_main_keyboard(&mut h.keyboard)
-                .await
-                .map_err(|_| IdeviceError::FfiInvalidArg)?;
-            tokio::time::sleep(Duration::from_millis(gap)).await;
-        }
-        Ok(())
+        with_timeout(timeout_ms, "uhid_key_repeat", async {
+            let key = KeyboardUsage::new(hid_usage_code).map_err(|e| uhid_err("rep_key", e))?;
+            for _ in 0..repeats {
+                h.client
+                    .set_main_keyboard_usages(&mut h.keyboard, [key])
+                    .await
+                    .map_err(|e| uhid_err("rep_down", e))?;
+                tokio::time::sleep(Duration::from_millis(hold)).await;
+                release_keys(h).await?;
+                tokio::time::sleep(Duration::from_millis(gap)).await;
+            }
+            Ok(())
+        })
+        .await
     });
     match res {
         Ok(()) => null_mut(),

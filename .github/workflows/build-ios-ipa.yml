@@ -1,8 +1,6 @@
-﻿name: Build Native Leo iOS App (.ipa)
+name: Build Native Leo iOS App (.ipa)
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -28,7 +26,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ios-app/Vendor/idevice
-          key: idevice-b907d78-ios16-arm64-v3-${{ hashFiles('ios-app/scripts/leo_hid.rs', 'ios-app/scripts/build-idevice.sh') }}
+          key: idevice-b907d78-ios16-arm64-v3-${{ hashFiles('ios-app/scripts/leo_hid.rs') }}
 
       - name: Build MIT idevice Rust FFI static library (cache miss only)
         if: steps.cache-idevice.outputs.cache-hit != 'true'
@@ -83,8 +81,3 @@ jobs:
           gh release create latest-ipa ios-app/Leo.ipa \
             --title "Leo Latest Wireless Cloud OTA (.ipa)" \
             --notes "Rolling wireless OTA build for SideStore / Sideloadly Wi-Fi auto-refresh."
-
-
-
-
-

@@ -419,7 +419,7 @@ final class IPhoneControlEngine: ObservableObject {
                 let base = baseUrlRaw
                     .replacingOccurrences(of: "https://", with: "wss://")
                     .replacingOccurrences(of: "http://", with: "ws://")
-                var qs = "vpn=1&v=7.8.1"
+                var qs = "vpn=1&v=7.8.2"
                 if let tok = tokenOpt,
                    let enc = tok.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
                     qs += "&leo_token=\(enc)"
@@ -447,7 +447,7 @@ final class IPhoneControlEngine: ObservableObject {
                 let hello: [String: Any] = [
                     "type": "hello",
                     "vpnReady": true,
-                    "appVersion": "7.8.1",
+                    "appVersion": "7.8.2",
                     "installedApps": Array(Self.bundleIdMap.keys).sorted()
                 ]
                 if let hd = try? JSONSerialization.data(withJSONObject: hello),
@@ -536,7 +536,7 @@ final class IPhoneControlEngine: ObservableObject {
             let vpnOk = await LocalDevVPNProbe.checkConnected(timeoutMs: 350)
             return [
                 "ok": vpnOk,
-                "version": "7.8.0-standalone",
+                "version": "7.8.2-standalone",
                 "connected": vpnOk,
                 "conn": "LocalDevVPN-10.7.0.1",
                 "cursorX": cursorX,
@@ -615,7 +615,9 @@ final class IPhoneControlEngine: ObservableObject {
                 cursorY = min(0.992, max(0.008, parts[1]))
             }
             let mapped = act == "double_tap" ? "double_click_cursor" : (act == "long_press" ? "long_press_cursor" : "click_cursor")
-            execOk = await executeDirectHidOverLoopback(action: mapped, target: target, text: nil)
+            let r = await executeDirectHidOverLoopback(action: mapped, target: target, text: nil)
+            execOk = r.ok
+            extraErr = r.error
         } else if act == "type_text" || act == "type_text_enter" {
             let decodedText: String
             if target.hasPrefix("b64:"), let rawData = Data(base64Encoded: String(target.dropFirst(4))),
@@ -624,17 +626,25 @@ final class IPhoneControlEngine: ObservableObject {
             } else {
                 decodedText = target
             }
-            execOk = await executeDirectHidOverLoopback(
+            let r = await executeDirectHidOverLoopback(
                 action: act == "type_text_enter" ? "send_message" : "type_text",
                 target: "",
                 text: decodedText
             )
+            execOk = r.ok
+            extraErr = r.error
         } else if act == "clear_text" || act == "edit_append" || act == "edit_replace" {
-            execOk = await executeDirectHidOverLoopback(action: act, target: target, text: nil)
+            let r = await executeDirectHidOverLoopback(action: act, target: target, text: nil)
+            execOk = r.ok
+            extraErr = r.error
         } else if act == "drag" || act == "drag_from_cursor" {
-            execOk = await executeDirectHidOverLoopback(action: act, target: target, text: nil)
+            let r = await executeDirectHidOverLoopback(action: act, target: target, text: nil)
+            execOk = r.ok
+            extraErr = r.error
         } else {
-            execOk = await executeDirectHidOverLoopback(action: act, target: target, text: nil)
+            let r = await executeDirectHidOverLoopback(action: act, target: target, text: nil)
+            execOk = r.ok
+            extraErr = r.error
         }
 
         var out: [String: Any] = [
@@ -734,8 +744,8 @@ final class IPhoneControlEngine: ObservableObject {
             let vpnOk = await checkVPNStatus()
             if vpnOk {
                 let beforeHash = frameSlot.snapshot()?.hash ?? 0
-                let ok = await executeDirectHidOverLoopback(action: act, target: target, text: text)
-                if ok {
+                let hidRes = await executeDirectHidOverLoopback(action: act, target: target, text: text)
+                if hidRes.ok {
                     let settled = (beforeHash != 0 && isStreamingLive)
                         ? await waitForAdaptiveScreenSettle(beforeHash: beforeHash, maxMs: 550)
                         : false
@@ -779,8 +789,8 @@ final class IPhoneControlEngine: ObservableObject {
                     if let jpg = frameData, let hit = findTextOnScreen(query: lowTgt, in: jpg) {
                         cursorX = hit.x
                         cursorY = hit.y
-                        let tapped = await executeDirectHidOverLoopback(action: "click_cursor", target: hit.matched, text: nil)
-                        if tapped {
+                        let tapRes = await executeDirectHidOverLoopback(action: "click_cursor", target: hit.matched, text: nil)
+                        if tapRes.ok {
                             let settled = await waitForAdaptiveScreenSettle(beforeHash: beforeHash, maxMs: 550)
                             return [
                                 "ok": true,
@@ -1019,7 +1029,7 @@ final class IPhoneControlEngine: ObservableObject {
 
     /// Executes real capacitive touch, swipe, scroll, cursor click, hardware lock/wake, volume, or instant typing
     /// 100% ON-DEVICE over 10.7.0.1 loopback (ZERO laptop required!).
-    func executeDirectHidOverLoopback(action: String, target: String, text: String?) async -> Bool {
+    func executeDirectHidOverLoopback(action: String, target: String, text: String?) async -> (ok: Bool, error: String?) {
         let act = action.lowercased()
         let tgt = target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
@@ -1029,18 +1039,18 @@ final class IPhoneControlEngine: ObservableObject {
             if parts.count == 2 {
                 cursorX = min(0.98, max(0.02, parts[0]))
                 cursorY = min(0.98, max(0.02, parts[1]))
-                return true
+                return (true, nil)
             }
-            return false
+            return (false, "Invalid move_cursor coordinates")
         }
         if act == "nudge_cursor" {
             let step = tgt.contains("small") ? 0.04 : (tgt.contains("big") ? 0.18 : 0.10)
-            if tgt.contains("center") { cursorX = 0.5; cursorY = 0.5; return true }
+            if tgt.contains("center") { cursorX = 0.5; cursorY = 0.5; return (true, nil) }
             if tgt.contains("right") { cursorX = min(0.97, cursorX + step) }
             if tgt.contains("left") { cursorX = max(0.03, cursorX - step) }
             if tgt.contains("down") { cursorY = min(0.97, cursorY + step) }
             if tgt.contains("up") { cursorY = max(0.03, cursorY - step) }
-            return true
+            return (true, nil)
         }
 
         if (act == "type_text" || act == "send_message"), let txt = text, !txt.isEmpty {
@@ -1054,7 +1064,7 @@ final class IPhoneControlEngine: ObservableObject {
         return await withCheckedContinuation { continuation in
             workerQueue.async {
                 #if IDEVICE_FFI_ENABLED
-                let ok = Self.ffiRunDirectHid(
+                let res = Self.ffiRunDirectHid(
                     pairingPath: pairingPath,
                     action: act,
                     target: tgt,
@@ -1063,9 +1073,9 @@ final class IPhoneControlEngine: ObservableObject {
                     cursorY: cy,
                     pressEnter: act == "send_message"
                 )
-                continuation.resume(returning: ok)
+                continuation.resume(returning: res)
                 #else
-                continuation.resume(returning: false)
+                continuation.resume(returning: (false, "idevice FFI not linked"))
                 #endif
             }
         }
@@ -1280,6 +1290,17 @@ final class IPhoneControlEngine: ObservableObject {
         return (false, "App launch over 10.7.0.1 loopback failed after retry")
     }
 
+    private nonisolated static func consumeFfiError(_ err: UnsafeMutablePointer<IdeviceFfiError>) -> String {
+        let msg: String
+        if let cStr = err.pointee.message {
+            msg = String(cString: cStr)
+        } else {
+            msg = "FFI error code \(err.pointee.code)/\(err.pointee.sub_code)"
+        }
+        idevice_error_free(err)
+        return msg
+    }
+
     private nonisolated static func ffiRunDirectHid(
         pairingPath: String,
         action: String,
@@ -1288,76 +1309,74 @@ final class IPhoneControlEngine: ObservableObject {
         cursorX: Double,
         cursorY: Double,
         pressEnter: Bool
-    ) -> Bool {
+    ) -> (ok: Bool, error: String?) {
+        var lastError = "Direct HID failed over 10.7.0.1 loopback"
         for attempt in 0..<2 {
             if attempt == 1 { warmSession.teardown() }
             guard ensureWarmLoopbackSession(pairingPath: pairingPath),
                   let adapterPtr = warmSession.adapter,
-                  let handshakePtr = warmSession.handshake else { continue }
+                  let handshakePtr = warmSession.handshake else {
+                lastError = "Warm 10.7.0.1 loopback session unavailable"
+                continue
+            }
 
             // Virtual keyboard actions (UniversalHID — deterministic ASCII HID typing + clear_text + surgical edits!)
             if action == "type_text" || action == "send_message" || action == "press_key" || action == "clear_text" || action == "edit_append" || action == "edit_replace" {
                 if warmSession.uhidClient == nil {
                     var uh: OpaquePointer? = nil
                     if let err = leo_uhid_connect_rsd(adapterPtr, handshakePtr, &uh) {
-                        idevice_error_free(err)
+                        lastError = "leo_uhid_connect_rsd: \(consumeFfiError(err))"
                         continue
                     }
                     warmSession.uhidClient = uh
                 }
                 guard let uhPtr = warmSession.uhidClient else { continue }
+                var uhErr: UnsafeMutablePointer<IdeviceFfiError>? = nil
                 if action == "press_key" {
                     let code: UInt16 = target.contains("back") ? 42 : (target.contains("esc") ? 41 : 40)
-                    if let err = leo_uhid_key(uhPtr, code) {
-                        idevice_error_free(err)
-                        continue
-                    }
+                    uhErr = leo_uhid_key(uhPtr, code)
                 } else if action == "clear_text" {
-                    // Move cursor to end (Right Arrow 0x4F) -> hold Backspace (0x2A) 2.2s -> 24 crisp taps!
-                    if let err = leo_uhid_key_repeat(uhPtr, 0x4F, 1, 550, 20) { idevice_error_free(err); continue }
-                    if let err = leo_uhid_key_repeat(uhPtr, 0x4F, 18, 16, 16) { idevice_error_free(err); continue }
-                    if let err = leo_uhid_key_repeat(uhPtr, 0x2A, 1, 2200, 30) { idevice_error_free(err); continue }
-                    if let err = leo_uhid_key_repeat(uhPtr, 0x2A, 24, 16, 16) { idevice_error_free(err); continue }
+                    uhErr = leo_uhid_key_repeat(uhPtr, 0x4F, 1, 550, 20)
+                    if uhErr == nil { uhErr = leo_uhid_key_repeat(uhPtr, 0x4F, 18, 16, 16) }
+                    if uhErr == nil { uhErr = leo_uhid_key_repeat(uhPtr, 0x2A, 1, 2200, 30) }
+                    if uhErr == nil { uhErr = leo_uhid_key_repeat(uhPtr, 0x2A, 24, 16, 16) }
                 } else if action == "edit_append" {
                     let raw = target.hasPrefix("b64:") ? (Data(base64Encoded: String(target.dropFirst(4))).flatMap { String(data: $0, encoding: .utf8) } ?? target) : target
-                    if let err = leo_uhid_key_repeat(uhPtr, 0x4F, 1, 550, 20) { idevice_error_free(err); continue }
-                    if let err = leo_uhid_key_repeat(uhPtr, 0x4F, 18, 16, 16) { idevice_error_free(err); continue }
-                    let err = raw.withCString { leo_uhid_type_ascii(uhPtr, $0, false) }
-                    if let e = err { idevice_error_free(e); continue }
+                    uhErr = leo_uhid_key_repeat(uhPtr, 0x4F, 1, 550, 20)
+                    if uhErr == nil { uhErr = leo_uhid_key_repeat(uhPtr, 0x4F, 18, 16, 16) }
+                    if uhErr == nil { uhErr = raw.withCString { leo_uhid_type_ascii(uhPtr, $0, false) } }
                 } else if action == "edit_replace" {
                     let segs = target.split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false)
                     let stepsLeft = segs.count > 0 ? (UInt32(segs[0]) ?? 0) : 0
                     let delCount = segs.count > 1 ? (UInt32(segs[1]) ?? 0) : 0
                     let insRaw = segs.count > 2 ? String(segs[2]) : ""
                     let ins = insRaw.hasPrefix("b64:") ? (Data(base64Encoded: String(insRaw.dropFirst(4))).flatMap { String(data: $0, encoding: .utf8) } ?? "") : insRaw
-                    if let err = leo_uhid_key_repeat(uhPtr, 0x4F, 1, 550, 20) { idevice_error_free(err); continue }
-                    if let err = leo_uhid_key_repeat(uhPtr, 0x4F, 18, 16, 16) { idevice_error_free(err); continue }
-                    if stepsLeft > 0, let err = leo_uhid_key_repeat(uhPtr, 0x50, stepsLeft, 18, 18) { idevice_error_free(err); continue }
-                    if delCount > 0, let err = leo_uhid_key_repeat(uhPtr, 0x2A, delCount, 18, 18) { idevice_error_free(err); continue }
-                    if !ins.isEmpty {
-                        let err = ins.withCString { leo_uhid_type_ascii(uhPtr, $0, false) }
-                        if let e = err { idevice_error_free(e); continue }
-                    }
+                    uhErr = leo_uhid_key_repeat(uhPtr, 0x4F, 1, 550, 20)
+                    if uhErr == nil { uhErr = leo_uhid_key_repeat(uhPtr, 0x4F, 18, 16, 16) }
+                    if uhErr == nil && stepsLeft > 0 { uhErr = leo_uhid_key_repeat(uhPtr, 0x50, stepsLeft, 18, 18) }
+                    if uhErr == nil && delCount > 0 { uhErr = leo_uhid_key_repeat(uhPtr, 0x2A, delCount, 18, 18) }
+                    if uhErr == nil && !ins.isEmpty { uhErr = ins.withCString { leo_uhid_type_ascii(uhPtr, $0, false) } }
                 } else {
                     if !text.isEmpty {
-                        let err = text.withCString { leo_uhid_type_ascii(uhPtr, $0, pressEnter) }
-                        if let e = err { idevice_error_free(e); continue }
+                        uhErr = text.withCString { leo_uhid_type_ascii(uhPtr, $0, pressEnter) }
                     } else {
-                        if let err = leo_uhid_paste(uhPtr, pressEnter) {
-                            idevice_error_free(err)
-                            continue
-                        }
+                        uhErr = leo_uhid_paste(uhPtr, pressEnter)
                     }
                 }
+                if let e = uhErr {
+                    lastError = "uhid(\(action)): \(consumeFfiError(e))"
+                    if let u = warmSession.uhidClient { leo_uhid_free(u); warmSession.uhidClient = nil }
+                    continue
+                }
                 warmSession.lastUsedAt = CFAbsoluteTimeGetCurrent()
-                return true
+                return (true, nil)
             }
 
             // Touch, Swipe, Scroll, Cursor Click & Hardware Buttons (IndigoHID)
             if warmSession.indigoClient == nil {
                 var ih: OpaquePointer? = nil
                 if let err = leo_indigo_connect_rsd(adapterPtr, handshakePtr, &ih) {
-                    idevice_error_free(err)
+                    lastError = "leo_indigo_connect_rsd: \(consumeFfiError(err))"
                     continue
                 }
                 warmSession.indigoClient = ih
@@ -1372,7 +1391,6 @@ final class IPhoneControlEngine: ObservableObject {
                 err = leo_indigo_button(ihPtr, 0x0C, 0x30, 60)
                 if err == nil {
                     Thread.sleep(forTimeInterval: 0.35)
-                    // Bottom-edge swipe-up triggers Face ID unlock smoothly when Sir glances at the screen
                     err = leo_indigo_drag(ihPtr, 0.50, 0.99, 0.50, 0.45, 14, 240, 3)
                 }
             case "volume_up":
@@ -1418,7 +1436,7 @@ final class IPhoneControlEngine: ObservableObject {
                 if pts.count == 4 {
                     err = leo_indigo_drag(ihPtr, pts[0], pts[1], pts[2], pts[3], 14, 220, 0)
                 } else {
-                    return false
+                    return (false, "Invalid drag coordinates")
                 }
             case "drag_from_cursor":
                 let pts = target.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
@@ -1438,17 +1456,18 @@ final class IPhoneControlEngine: ObservableObject {
                 }
                 err = leo_indigo_drag(ihPtr, cursorX, cursorY, x2, y2, 14, 220, 0)
             default:
-                return false
+                return (false, "Unsupported standalone HID action: \(action)")
             }
 
             if let e = err {
-                idevice_error_free(e)
+                lastError = "indigo(\(action)): \(consumeFfiError(e))"
+                if let i = warmSession.indigoClient { leo_indigo_free(i); warmSession.indigoClient = nil }
                 continue
             }
             warmSession.lastUsedAt = CFAbsoluteTimeGetCurrent()
-            return true
+            return (true, nil)
         }
-        return false
+        return (false, lastError)
     }
     #endif
 }
