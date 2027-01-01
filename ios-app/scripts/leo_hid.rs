@@ -9,12 +9,17 @@ use std::time::Duration;
 use crate::{
     IdeviceFfiError,
     core_device_proxy::AdapterHandle,
+    dvt::remote_server::RemoteServerHandle,
     ffi_err,
     rsd::RsdHandshakeHandle,
     run_sync_local,
 };
 use idevice::{
     IdeviceError, ReadWrite, RsdService as _,
+    dvt::{
+        process_control::ProcessControlClient,
+        screenshot::ScreenshotClient,
+    },
     services::core_device::hid::{
         ButtonState, DigitizerEdge, DigitizerEventType, DigitizerTarget,
         IndigoHidClient, KeyboardUsage, MainKeyboardService, UniversalHidServiceClient,
@@ -67,7 +72,7 @@ pub unsafe extern "C" fn leo_indigo_connect_rsd(
         let provider_ref = unsafe { &mut (*provider).0 };
         let handshake_ref = unsafe { &mut (*handshake).0 };
         with_timeout(
-            3500,
+            2400,
             "indigo_connect_rsd",
             IndigoHidClient::connect_rsd(provider_ref, handshake_ref),
         )
@@ -238,7 +243,7 @@ pub unsafe extern "C" fn leo_uhid_connect_rsd(
     let res: Result<LeoUhidKeyboardHandle, IdeviceError> = run_sync_local(async move {
         let provider_ref = unsafe { &mut (*provider).0 };
         let handshake_ref = unsafe { &mut (*handshake).0 };
-        with_timeout(3500, "uhid_connect_rsd", async {
+        with_timeout(2400, "uhid_connect_rsd", async {
             let mut client =
                 UniversalHidServiceClient::connect_rsd(provider_ref, handshake_ref).await?;
             let keyboard = client
@@ -477,6 +482,70 @@ pub unsafe extern "C" fn leo_uhid_key_repeat(
     });
     match res {
         Ok(()) => null_mut(),
+        Err(e) => ffi_err!(e),
+    }
+}
+
+
+/// Timeout-protected DVT Screenshot over RemoteServerClient (eliminates aliased &mut UB & permanent hangs!).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn leo_dvt_screenshot(
+    server: *mut RemoteServerHandle,
+    data: *mut *mut u8,
+    len: *mut usize,
+) -> *mut IdeviceFfiError {
+    if server.is_null() || data.is_null() || len.is_null() {
+        return ffi_err!(IdeviceError::FfiInvalidArg);
+    }
+    let res: Result<Vec<u8>, IdeviceError> = run_sync_local(async move {
+        let srv = unsafe { &mut (*server).0 };
+        with_timeout(4000, "dvt_screenshot", async {
+            let mut client = ScreenshotClient::new(srv).await?;
+            client.take_screenshot().await
+        })
+        .await
+    });
+    match res {
+        Ok(bytes) => {
+            let mut boxed = bytes.into_boxed_slice();
+            unsafe {
+                *data = boxed.as_mut_ptr();
+                *len = boxed.len();
+            }
+            std::mem::forget(boxed);
+            null_mut()
+        }
+        Err(e) => ffi_err!(e),
+    }
+}
+
+/// Timeout-protected DVT ProcessControl Launch over RemoteServerClient (eliminates aliased &mut UB & permanent hangs!).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn leo_dvt_launch_app(
+    server: *mut RemoteServerHandle,
+    bundle_id: *const std::os::raw::c_char,
+    pid: *mut u64,
+) -> *mut IdeviceFfiError {
+    if server.is_null() || bundle_id.is_null() || pid.is_null() {
+        return ffi_err!(IdeviceError::FfiInvalidArg);
+    }
+    let bid = match unsafe { std::ffi::CStr::from_ptr(bundle_id) }.to_str() {
+        Ok(s) => s.to_owned(),
+        Err(_) => return ffi_err!(IdeviceError::FfiInvalidArg),
+    };
+    let res: Result<u64, IdeviceError> = run_sync_local(async move {
+        let srv = unsafe { &mut (*server).0 };
+        with_timeout(4500, "dvt_launch_app", async {
+            let mut client = ProcessControlClient::new(srv).await?;
+            client.launch_app(bid, None, None, false, false).await
+        })
+        .await
+    });
+    match res {
+        Ok(launched_pid) => {
+            unsafe { *pid = launched_pid };
+            null_mut()
+        }
         Err(e) => ffi_err!(e),
     }
 }

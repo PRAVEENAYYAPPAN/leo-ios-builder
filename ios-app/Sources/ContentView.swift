@@ -148,6 +148,7 @@ struct ContentView: View {
         .onChange(of: scenePhase) { phase in
             if phase == .active && isUnlocked {
                 live.handleAppBecameActive()
+                iphoneControl.startStandaloneCloudRelay()
                 if !live.isSpeakingOrFetching {
                     Task { await refreshAllData() }
                 }

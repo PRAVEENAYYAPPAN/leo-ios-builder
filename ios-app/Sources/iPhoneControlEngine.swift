@@ -290,6 +290,7 @@ final class IPhoneControlEngine: ObservableObject {
 
     func removePairing() {
         stopLiveStream()
+        stopStandaloneCloudRelay()
         PairingFileStore.shared.clearPairingFile()
         refreshPairingStatus()
         lastStatusMessage = "Pairing file removed"
@@ -385,13 +386,12 @@ final class IPhoneControlEngine: ObservableObject {
         }
     }
 
-    /// 0ms Global Stop: immediately halts continuous streaming, standalone cloud relay, and clears active lease.
+    /// 0ms Global Stop: halts continuous screen streaming while keeping lightweight idle standalone relay ready.
     func stopLiveStream() {
         streamTask?.cancel()
         streamTask = nil
         isStreamingLive = false
         idleAutoStopDeadline = 0
-        stopStandaloneCloudRelay()
     }
 
     /// Zero-Laptop Direct Cloud Command Relay (`/ws/iphone-standalone`):
@@ -419,7 +419,7 @@ final class IPhoneControlEngine: ObservableObject {
                 let base = baseUrlRaw
                     .replacingOccurrences(of: "https://", with: "wss://")
                     .replacingOccurrences(of: "http://", with: "ws://")
-                var qs = "vpn=1&v=7.8.2"
+                var qs = "vpn=1&v=7.8.3"
                 if let tok = tokenOpt,
                    let enc = tok.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
                     qs += "&leo_token=\(enc)"
@@ -447,7 +447,7 @@ final class IPhoneControlEngine: ObservableObject {
                 let hello: [String: Any] = [
                     "type": "hello",
                     "vpnReady": true,
-                    "appVersion": "7.8.2",
+                    "appVersion": "7.8.3",
                     "installedApps": Array(Self.bundleIdMap.keys).sorted()
                 ]
                 if let hd = try? JSONSerialization.data(withJSONObject: hello),
@@ -536,7 +536,7 @@ final class IPhoneControlEngine: ObservableObject {
             let vpnOk = await LocalDevVPNProbe.checkConnected(timeoutMs: 350)
             return [
                 "ok": vpnOk,
-                "version": "7.8.2-standalone",
+                "version": "7.8.3-standalone",
                 "connected": vpnOk,
                 "conn": "LocalDevVPN-10.7.0.1",
                 "cursorX": cursorX,
@@ -1089,8 +1089,6 @@ final class IPhoneControlEngine: ObservableObject {
         var adapter: OpaquePointer?
         var handshake: OpaquePointer?
         var remoteServer: OpaquePointer?
-        var shotClient: OpaquePointer?
-        var procClient: OpaquePointer?
         var indigoClient: OpaquePointer?
         var uhidClient: OpaquePointer?
         var lastUsedAt: CFAbsoluteTime = 0
@@ -1098,8 +1096,6 @@ final class IPhoneControlEngine: ObservableObject {
         func teardown() {
             if let u = uhidClient { leo_uhid_free(u); uhidClient = nil }
             if let i = indigoClient { leo_indigo_free(i); indigoClient = nil }
-            if let p = procClient { process_control_free(p); procClient = nil }
-            if let s = shotClient { screenshot_client_free(s); shotClient = nil }
             if let r = remoteServer { remote_server_free(r); remoteServer = nil }
             if let h = handshake { rsd_handshake_free(h); handshake = nil }
             if let a = adapter { adapter_free(a); adapter = nil }
@@ -1238,19 +1234,10 @@ final class IPhoneControlEngine: ObservableObject {
             if attempt == 1 { warmSession.teardown() }
             guard ensureWarmLoopbackSession(pairingPath: pairingPath),
                   let remoteServerPtr = warmSession.remoteServer else { continue }
-            if warmSession.shotClient == nil {
-                var sc: OpaquePointer? = nil
-                if let err = screenshot_client_new(remoteServerPtr, &sc) {
-                    idevice_error_free(err)
-                    continue
-                }
-                warmSession.shotClient = sc
-            }
-            guard let shotClientPtr = warmSession.shotClient else { continue }
             var dataPtr: UnsafeMutablePointer<UInt8>? = nil
             var dataLen: UInt = 0
-            if let err = screenshot_client_take_screenshot(shotClientPtr, &dataPtr, &dataLen) {
-                idevice_error_free(err)
+            if let err = leo_dvt_screenshot(remoteServerPtr, &dataPtr, &dataLen) {
+                _ = consumeFfiError(err)
                 continue
             }
             guard let bytes = dataPtr, dataLen > 0 else { continue }
@@ -1263,31 +1250,26 @@ final class IPhoneControlEngine: ObservableObject {
     }
 
     private nonisolated static func ffiLaunchApp(pairingPath: String, bundleId: String) -> (Bool, String?) {
+        var lastErr = "App launch over 10.7.0.1 loopback failed"
         for attempt in 0..<2 {
             if attempt == 1 { warmSession.teardown() }
             guard ensureWarmLoopbackSession(pairingPath: pairingPath),
-                  let remoteServerPtr = warmSession.remoteServer else { continue }
-            if warmSession.procClient == nil {
-                var pc: OpaquePointer? = nil
-                if let err = process_control_new(remoteServerPtr, &pc) {
-                    idevice_error_free(err)
-                    continue
-                }
-                warmSession.procClient = pc
+                  let remoteServerPtr = warmSession.remoteServer else {
+                lastErr = "Warm 10.7.0.1 loopback session unavailable"
+                continue
             }
-            guard let procClientPtr = warmSession.procClient else { continue }
             var pid: UInt64 = 0
             let launchErr = bundleId.withCString { bidPtr in
-                process_control_launch_app(procClientPtr, bidPtr, nil, 0, nil, 0, false, false, &pid)
+                leo_dvt_launch_app(remoteServerPtr, bidPtr, &pid)
             }
             if let err = launchErr {
-                idevice_error_free(err)
+                lastErr = "leo_dvt_launch_app: \(consumeFfiError(err))"
                 continue
             }
             warmSession.lastUsedAt = CFAbsoluteTimeGetCurrent()
             return (true, nil)
         }
-        return (false, "App launch over 10.7.0.1 loopback failed after retry")
+        return (false, lastErr)
     }
 
     private nonisolated static func consumeFfiError(_ err: UnsafeMutablePointer<IdeviceFfiError>) -> String {
