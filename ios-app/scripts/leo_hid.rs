@@ -298,3 +298,145 @@ pub unsafe extern "C" fn leo_uhid_key(
         Err(e) => ffi_err!(e),
     }
 }
+
+fn ascii_byte_to_hid(b: u8) -> Option<(u16, bool)> {
+    match b {
+        b'a'..=b'z' => Some((0x04 + (b - b'a') as u16, false)),
+        b'A'..=b'Z' => Some((0x04 + (b - b'A') as u16, true)),
+        b'1'..=b'9' => Some((0x1E + (b - b'1') as u16, false)),
+        b'0' => Some((0x27, false)),
+        b'\n' => Some((0x28, false)),
+        b' ' => Some((0x2C, false)),
+        b'-' => Some((0x2D, false)),
+        b'_' => Some((0x2D, true)),
+        b'=' => Some((0x2E, false)),
+        b'+' => Some((0x2E, true)),
+        b'[' => Some((0x2F, false)),
+        b'{' => Some((0x2F, true)),
+        b']' => Some((0x30, false)),
+        b'}' => Some((0x30, true)),
+        b'\\' => Some((0x31, false)),
+        b'|' => Some((0x31, true)),
+        b';' => Some((0x33, false)),
+        b':' => Some((0x33, true)),
+        b'\'' => Some((0x34, false)),
+        b'"' => Some((0x34, true)),
+        b'`' => Some((0x35, false)),
+        b'~' => Some((0x35, true)),
+        b',' => Some((0x36, false)),
+        b'<' => Some((0x36, true)),
+        b'.' => Some((0x37, false)),
+        b'>' => Some((0x37, true)),
+        b'/' => Some((0x38, false)),
+        b'?' => Some((0x38, true)),
+        b'!' => Some((0x1E, true)),
+        b'@' => Some((0x1F, true)),
+        b'#' => Some((0x20, true)),
+        b'$' => Some((0x21, true)),
+        b'%' => Some((0x22, true)),
+        b'^' => Some((0x23, true)),
+        b'&' => Some((0x24, true)),
+        b'*' => Some((0x25, true)),
+        b'(' => Some((0x26, true)),
+        b')' => Some((0x27, true)),
+        _ => None,
+    }
+}
+
+/// Deterministic fast ASCII HID typing for iOS 16-26 (zero Cmd+V reliance, ~10ms/char!).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn leo_uhid_type_ascii(
+    handle: *mut LeoUhidKeyboardHandle,
+    text_cstr: *const std::os::raw::c_char,
+    press_enter: bool,
+) -> *mut IdeviceFfiError {
+    if handle.is_null() || text_cstr.is_null() {
+        return ffi_err!(IdeviceError::FfiInvalidArg);
+    }
+    let text = match unsafe { std::ffi::CStr::from_ptr(text_cstr) }.to_str() {
+        Ok(s) => s.to_owned(),
+        Err(_) => return ffi_err!(IdeviceError::FfiInvalidArg),
+    };
+    let res: Result<(), IdeviceError> = run_sync_local(async move {
+        let h = unsafe { &mut *handle };
+        let lshift = KeyboardUsage::new(0xE1).map_err(|_| IdeviceError::FfiInvalidArg)?;
+        for b in text.bytes() {
+            if let Some((code, shifted)) = ascii_byte_to_hid(b) {
+                let key = KeyboardUsage::new(code).map_err(|_| IdeviceError::FfiInvalidArg)?;
+                if shifted {
+                    h.client
+                        .set_main_keyboard_usages(&mut h.keyboard, [lshift, key])
+                        .await
+                        .map_err(|_| IdeviceError::FfiInvalidArg)?;
+                } else {
+                    h.client
+                        .set_main_keyboard_usages(&mut h.keyboard, [key])
+                        .await
+                        .map_err(|_| IdeviceError::FfiInvalidArg)?;
+                }
+                tokio::time::sleep(Duration::from_millis(8)).await;
+                h.client
+                    .reset_main_keyboard(&mut h.keyboard)
+                    .await
+                    .map_err(|_| IdeviceError::FfiInvalidArg)?;
+                tokio::time::sleep(Duration::from_millis(8)).await;
+            }
+        }
+        if press_enter {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            let ret = KeyboardUsage::new(0x28).map_err(|_| IdeviceError::FfiInvalidArg)?;
+            h.client
+                .set_main_keyboard_usages(&mut h.keyboard, [ret])
+                .await
+                .map_err(|_| IdeviceError::FfiInvalidArg)?;
+            tokio::time::sleep(Duration::from_millis(45)).await;
+            h.client
+                .reset_main_keyboard(&mut h.keyboard)
+                .await
+                .map_err(|_| IdeviceError::FfiInvalidArg)?;
+        }
+        Ok(())
+    });
+    match res {
+        Ok(()) => null_mut(),
+        Err(e) => ffi_err!(e),
+    }
+}
+
+/// Fast repeated HID key press (for clear_text Backspace burst & surgical Left/Right arrow edits!).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn leo_uhid_key_repeat(
+    handle: *mut LeoUhidKeyboardHandle,
+    hid_usage_code: u16,
+    count: u32,
+    hold_ms: u32,
+    gap_ms: u32,
+) -> *mut IdeviceFfiError {
+    if handle.is_null() {
+        return ffi_err!(IdeviceError::FfiInvalidArg);
+    }
+    let repeats = count.min(180);
+    let hold = hold_ms.clamp(8, 2500) as u64;
+    let gap = gap_ms.clamp(8, 200) as u64;
+    let res: Result<(), IdeviceError> = run_sync_local(async move {
+        let h = unsafe { &mut *handle };
+        let key = KeyboardUsage::new(hid_usage_code).map_err(|_| IdeviceError::FfiInvalidArg)?;
+        for _ in 0..repeats {
+            h.client
+                .set_main_keyboard_usages(&mut h.keyboard, [key])
+                .await
+                .map_err(|_| IdeviceError::FfiInvalidArg)?;
+            tokio::time::sleep(Duration::from_millis(hold)).await;
+            h.client
+                .reset_main_keyboard(&mut h.keyboard)
+                .await
+                .map_err(|_| IdeviceError::FfiInvalidArg)?;
+            tokio::time::sleep(Duration::from_millis(gap)).await;
+        }
+        Ok(())
+    });
+    match res {
+        Ok(()) => null_mut(),
+        Err(e) => ffi_err!(e),
+    }
+}
