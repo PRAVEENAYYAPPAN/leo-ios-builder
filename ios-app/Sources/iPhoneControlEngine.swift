@@ -4,6 +4,7 @@ import Network
 import CoreImage
 import ImageIO
 import Vision
+import AVFoundation
 #if IDEVICE_FFI_ENABLED
 import CIdevice
 #endif
@@ -152,6 +153,8 @@ final class IPhoneControlEngine: ObservableObject {
     private var streamTask: Task<Void, Never>?
     private var relayTask: Task<Void, Never>?
     private var activeRelaySocket: URLSessionWebSocketTask?
+    private var bgKeepalivePlayer: AVAudioPlayer?
+    private var audioInterruptionObserver: NSObjectProtocol?
     private var isExecutingCommand: Bool = false
     private var idleAutoStopDeadline: CFAbsoluteTime = 0
     private nonisolated static let sharedCIContext = CIContext(options: [.useSoftwareRenderer: false])
@@ -453,7 +456,14 @@ final class IPhoneControlEngine: ObservableObject {
             while !Task.isCancelled {
                 guard let self = self else { break }
                 let vpnOk = await LocalDevVPNProbe.checkConnected(timeoutMs: 250)
-                await MainActor.run { self.vpnConnected = vpnOk }
+                await MainActor.run {
+                    self.vpnConnected = vpnOk
+                    if vpnOk {
+                        self.startBackgroundRelayKeepalive()
+                    } else {
+                        self.stopBackgroundRelayKeepalive()
+                    }
+                }
                 guard vpnOk else {
                     // LocalDevVPN is OFF: stay completely quiet (20s sleep) so we NEVER contend with voice/CPU!
                     try? await Task.sleep(nanoseconds: 20_000_000_000)
@@ -466,7 +476,7 @@ final class IPhoneControlEngine: ObservableObject {
                 let base = baseUrlRaw
                     .replacingOccurrences(of: "https://", with: "wss://")
                     .replacingOccurrences(of: "http://", with: "ws://")
-                var qs = "vpn=1&v=7.8.4"
+                var qs = "vpn=1&v=7.8.5"
                 if let tok = tokenOpt,
                    let enc = tok.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
                     qs += "&leo_token=\(enc)"
@@ -494,7 +504,7 @@ final class IPhoneControlEngine: ObservableObject {
                 let hello: [String: Any] = [
                     "type": "hello",
                     "vpnReady": true,
-                    "appVersion": "7.8.4",
+                    "appVersion": "7.8.5",
                     "installedApps": Array(Self.bundleIdMap.keys).sorted()
                 ]
                 if let hd = try? JSONSerialization.data(withJSONObject: hello),
@@ -569,6 +579,76 @@ final class IPhoneControlEngine: ObservableObject {
         relayTask = nil
         activeRelaySocket?.cancel(with: .normalClosure, reason: nil)
         activeRelaySocket = nil
+        stopBackgroundRelayKeepalive()
+    }
+
+    /// Generates a tiny 1-second 8kHz mono 16-bit PCM silent WAV in RAM so iOS keeps `/ws/iphone-standalone`
+    /// alive indefinitely in the background while LocalDevVPN is ON — even across Instagram Reels / YouTube / Spotify!
+    private static func makeSilentKeepaliveWavData() -> Data {
+        let sampleRate: UInt32 = 8000
+        let numSamples: UInt32 = sampleRate // 1.0s
+        let dataBytes: UInt32 = numSamples * 2
+        let chunkSize: UInt32 = 36 + dataBytes
+        var wav = Data(capacity: Int(44 + dataBytes))
+        wav.append(contentsOf: "RIFF".utf8)
+        withUnsafeBytes(of: chunkSize.littleEndian) { wav.append(contentsOf: $0) }
+        wav.append(contentsOf: "WAVEfmt ".utf8)
+        withUnsafeBytes(of: UInt32(16).littleEndian) { wav.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt16(1).littleEndian) { wav.append(contentsOf: $0) } // PCM
+        withUnsafeBytes(of: UInt16(1).littleEndian) { wav.append(contentsOf: $0) } // Mono
+        withUnsafeBytes(of: sampleRate.littleEndian) { wav.append(contentsOf: $0) }
+        withUnsafeBytes(of: (sampleRate * 2).littleEndian) { wav.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt16(2).littleEndian) { wav.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt16(16).littleEndian) { wav.append(contentsOf: $0) }
+        wav.append(contentsOf: "data".utf8)
+        withUnsafeBytes(of: dataBytes.littleEndian) { wav.append(contentsOf: $0) }
+        wav.append(Data(count: Int(dataBytes)))
+        return wav
+    }
+
+    private func startBackgroundRelayKeepalive() {
+        // Never disturb active Gemini Live voice session (.playAndRecord already keeps iOS background execution alive!)
+        let session = AVAudioSession.sharedInstance()
+        if session.category != .playAndRecord {
+            try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try? session.setActive(true)
+        }
+        if bgKeepalivePlayer == nil {
+            if let player = try? AVAudioPlayer(data: Self.makeSilentKeepaliveWavData()) {
+                player.numberOfLoops = -1
+                player.volume = 0.0
+                player.prepareToPlay()
+                bgKeepalivePlayer = player
+            }
+        }
+        if bgKeepalivePlayer?.isPlaying == false {
+            bgKeepalivePlayer?.play()
+        }
+        if audioInterruptionObserver == nil {
+            audioInterruptionObserver = NotificationCenter.default.addObserver(
+                forName: AVAudioSession.interruptionNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] note in
+                guard let self = self else { return }
+                let typeVal = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) ?? 0
+                if AVAudioSession.InterruptionType(rawValue: typeVal) == .ended {
+                    Task { @MainActor [weak self] in
+                        guard let self = self, self.vpnConnected, self.relayTask != nil else { return }
+                        self.startBackgroundRelayKeepalive()
+                    }
+                }
+            }
+        }
+    }
+
+    private func stopBackgroundRelayKeepalive() {
+        bgKeepalivePlayer?.stop()
+        bgKeepalivePlayer = nil
+        if let obs = audioInterruptionObserver {
+            NotificationCenter.default.removeObserver(obs)
+            audioInterruptionObserver = nil
+        }
     }
 
     /// Executes an Oracle-approved iPhone bridge primitive locally over 10.7.0.1 loopback (ZERO laptop!).
@@ -583,7 +663,7 @@ final class IPhoneControlEngine: ObservableObject {
             let vpnOk = await LocalDevVPNProbe.checkConnected(timeoutMs: 350)
             return [
                 "ok": vpnOk,
-                "version": "7.8.4-standalone",
+                "version": "7.8.5-standalone",
                 "connected": vpnOk,
                 "conn": "LocalDevVPN-10.7.0.1",
                 "cursorX": cursorX,
