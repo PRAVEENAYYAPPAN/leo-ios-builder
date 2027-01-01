@@ -833,6 +833,11 @@ final class GeminiLiveClient: ObservableObject {
         IPhoneControlEngine.shared.stopLiveStream()
         localWakeDetector.stop()
         localWakeActive = false
+        // If interrupted by media playback (Instagram Reels / YouTube / Spotify — NOT a cellular call),
+        // hand off to silent `.mixWithOthers` keepalive so LocalDevVPN `/ws/iphone-standalone` stays live in background!
+        if !callObserverBridge.hasActiveCall {
+            IPhoneControlEngine.shared.keepStandaloneAliveDuringMediaPlayback()
+        }
         UIApplication.shared.isIdleTimerDisabled = false
         state = .standby
         audioEngine.localWakeOnlyMode = true

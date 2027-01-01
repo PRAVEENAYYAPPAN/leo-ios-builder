@@ -476,7 +476,7 @@ final class IPhoneControlEngine: ObservableObject {
                 let base = baseUrlRaw
                     .replacingOccurrences(of: "https://", with: "wss://")
                     .replacingOccurrences(of: "http://", with: "ws://")
-                var qs = "vpn=1&v=7.8.5"
+                var qs = "vpn=1&v=7.8.6"
                 if let tok = tokenOpt,
                    let enc = tok.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
                     qs += "&leo_token=\(enc)"
@@ -504,7 +504,7 @@ final class IPhoneControlEngine: ObservableObject {
                 let hello: [String: Any] = [
                     "type": "hello",
                     "vpnReady": true,
-                    "appVersion": "7.8.5",
+                    "appVersion": "7.8.6",
                     "installedApps": Array(Self.bundleIdMap.keys).sorted()
                 ]
                 if let hd = try? JSONSerialization.data(withJSONObject: hello),
@@ -606,6 +606,30 @@ final class IPhoneControlEngine: ObservableObject {
         return wav
     }
 
+    /// Called when Instagram Reels / YouTube / Spotify interrupts Leo's `.playAndRecord` voice session:
+    /// Hands off to a 0%-volume `.playback` + `.mixWithOthers` keepalive so media plays with full normal sound
+    /// while iOS keeps `/ws/iphone-standalone` 100% awake in the background for LocalDevVPN!
+    func keepStandaloneAliveDuringMediaPlayback() {
+        guard hasPairingFile else { return }
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        try? session.setActive(true)
+        if bgKeepalivePlayer == nil {
+            if let player = try? AVAudioPlayer(data: Self.makeSilentKeepaliveWavData()) {
+                player.numberOfLoops = -1
+                player.volume = 0.01
+                player.prepareToPlay()
+                bgKeepalivePlayer = player
+            }
+        }
+        if bgKeepalivePlayer?.isPlaying == false {
+            bgKeepalivePlayer?.play()
+        }
+        if relayTask == nil {
+            startStandaloneCloudRelay()
+        }
+    }
+
     private func startBackgroundRelayKeepalive() {
         // Never disturb active Gemini Live voice session (.playAndRecord already keeps iOS background execution alive!)
         let session = AVAudioSession.sharedInstance()
@@ -616,7 +640,7 @@ final class IPhoneControlEngine: ObservableObject {
         if bgKeepalivePlayer == nil {
             if let player = try? AVAudioPlayer(data: Self.makeSilentKeepaliveWavData()) {
                 player.numberOfLoops = -1
-                player.volume = 0.0
+                player.volume = 0.01
                 player.prepareToPlay()
                 bgKeepalivePlayer = player
             }
@@ -632,9 +656,13 @@ final class IPhoneControlEngine: ObservableObject {
             ) { [weak self] note in
                 guard let self = self else { return }
                 let typeVal = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) ?? 0
-                if AVAudioSession.InterruptionType(rawValue: typeVal) == .ended {
+                let kind = AVAudioSession.InterruptionType(rawValue: typeVal)
+                if kind == .ended || kind == .began {
                     Task { @MainActor [weak self] in
                         guard let self = self, self.vpnConnected, self.relayTask != nil else { return }
+                        if kind == .began {
+                            try? await Task.sleep(nanoseconds: 200_000_000)
+                        }
                         self.startBackgroundRelayKeepalive()
                     }
                 }
@@ -663,7 +691,7 @@ final class IPhoneControlEngine: ObservableObject {
             let vpnOk = await LocalDevVPNProbe.checkConnected(timeoutMs: 350)
             return [
                 "ok": vpnOk,
-                "version": "7.8.5-standalone",
+                "version": "7.8.6-standalone",
                 "connected": vpnOk,
                 "conn": "LocalDevVPN-10.7.0.1",
                 "cursorX": cursorX,
@@ -725,6 +753,10 @@ final class IPhoneControlEngine: ObservableObject {
         var extraErr: String? = nil
 
         if act == "launch_app" {
+            // Keep `/ws/iphone-standalone` alive across foreground -> background transition when launching media apps!
+            self.startBackgroundRelayKeepalive()
+            let bgId = UIApplication.shared.beginBackgroundTask(withName: "LeoStandaloneLaunch") {}
+            defer { if bgId != .invalid { UIApplication.shared.endBackgroundTask(bgId) } }
             let key = target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let bid = Self.bundleIdMap[key] ?? (key.contains(".") ? target : "")
             if !bid.isEmpty {
@@ -940,6 +972,10 @@ final class IPhoneControlEngine: ObservableObject {
         }
 
         if act == "launch_app" {
+            // Keep `/ws/iphone-standalone` alive across foreground -> background transition when launching media apps!
+            self.startBackgroundRelayKeepalive()
+            let bgId = UIApplication.shared.beginBackgroundTask(withName: "LeoStandaloneLaunch") {}
+            defer { if bgId != .invalid { UIApplication.shared.endBackgroundTask(bgId) } }
             let key = target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let bundleId = Self.bundleIdMap[key] ?? (key.contains(".") ? target : "")
             if hasPairingFile && !bundleId.isEmpty {
