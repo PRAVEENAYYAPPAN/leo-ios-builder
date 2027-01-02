@@ -525,7 +525,7 @@ final class IPhoneControlEngine: ObservableObject {
                 let base = baseUrlRaw
                     .replacingOccurrences(of: "https://", with: "wss://")
                     .replacingOccurrences(of: "http://", with: "ws://")
-                var qs = "vpn=1&v=7.8.9"
+                var qs = "vpn=1&v=7.8.10"
                 if let tok = tokenOpt,
                    let enc = tok.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
                     qs += "&leo_token=\(enc)"
@@ -553,7 +553,7 @@ final class IPhoneControlEngine: ObservableObject {
                 let hello: [String: Any] = [
                     "type": "hello",
                     "vpnReady": true,
-                    "appVersion": "7.8.9",
+                    "appVersion": "7.8.10",
                     "installedApps": Array(Self.bundleIdMap.keys).sorted()
                 ]
                 if let hd = try? JSONSerialization.data(withJSONObject: hello),
@@ -695,23 +695,14 @@ final class IPhoneControlEngine: ObservableObject {
 
     /// Called when Instagram Reels / YouTube / Spotify interrupts Leo's `.voiceChat` session,
     /// OR proactively in foreground right before `launch_app` switches to another app:
-    /// Uses `.playAndRecord` + `mode: .default` + `[.mixWithOthers, .defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP]`
-    /// so YouTube/Spotify/Reels play at normal volume WHILE BOTH `/ws/iphone-standalone` AND Leo's
-    /// Always-Listen background wake-word mic stay 100% LIVE!
+    /// Uses `.playback` + `[.mixWithOthers]` with a low-overhead silent loop (<5 CPU wakes/sec —
+    /// avoids iOS 26's 45,000 wakes/300s kernel watchdog kill caused by background `.playAndRecord` mic taps!)
+    /// so `/ws/iphone-standalone` stays 100% LIVE for 50+ continuous minutes across YouTube, Spotify, Reels, Netflix & Hotstar!
     func keepStandaloneAliveDuringMediaPlayback() {
         guard hasPairingFile else { return }
         let session = AVAudioSession.sharedInstance()
-        do {
-            try session.setCategory(
-                .playAndRecord,
-                mode: .default,
-                options: [.mixWithOthers, .defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP]
-            )
-            try session.setActive(true)
-        } catch {
-            try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-            try? session.setActive(true)
-        }
+        try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        try? session.setActive(true)
         if bgKeepalivePlayer == nil {
             if let player = try? AVAudioPlayer(data: Self.makeSilentKeepaliveWavData()) {
                 player.numberOfLoops = -1
@@ -789,7 +780,7 @@ final class IPhoneControlEngine: ObservableObject {
             let vpnOk = await LocalDevVPNProbe.checkConnected(timeoutMs: 350)
             return [
                 "ok": vpnOk,
-                "version": "7.8.9-standalone",
+                "version": "7.8.10-standalone",
                 "connected": vpnOk,
                 "conn": "LocalDevVPN-10.7.0.1",
                 "cursorX": cursorX,

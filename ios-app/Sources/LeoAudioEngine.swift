@@ -267,7 +267,8 @@ final class LeoAudioEngine {
         self.captureConverter = AVAudioConverter(from: rawInFmt, to: target16k)
 
         // Pass format: nil so CoreAudio ALWAYS binds to inputNode's exact live AUVoiceIO bus format without format-mismatch traps!
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
+        // Use 4096-sample tap (~85ms @ 48kHz = ~12 wakes/sec instead of 47+ wakes/sec) to avoid iOS 26 EXC_RESOURCE wakeups kills!
+        inputNode.installTap(onBus: 0, bufferSize: 4096, format: nil) { [weak self] buffer, _ in
             guard let self = self else { return }
             self.lastRawInputBufferAt = CFAbsoluteTimeGetCurrent()
             guard !self.isMuted else { return }

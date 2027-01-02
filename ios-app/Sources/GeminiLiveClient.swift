@@ -837,23 +837,18 @@ final class GeminiLiveClient: ObservableObject {
         localWakeDetector.stop()
         localWakeActive = false
         // If interrupted by media playback (Instagram Reels / YouTube / Spotify — NOT a cellular call),
-        // hand off to `.playAndRecord + .mixWithOthers` keepalive AND keep Always-Listen wake word active
-        // so Sir can say "Leo, pause" / "Leo, next song" even while a song/video is playing!
+        // hand off cleanly to `.playback + .mixWithOthers` (low CPU wakeups — prevents iOS 26 kernel 45k-wake kill!)
+        // so `/ws/iphone-standalone` stays 100% live across media apps; local wake re-arms when Leo foregrounds!
         if !callObserverBridge.hasActiveCall {
             audioEngine.pauseEngineForBackgroundMixHandoff()
             IPhoneControlEngine.shared.keepStandaloneAliveDuringMediaPlayback()
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 250_000_000)
-                guard let self = self, !self.callObserverBridge.hasActiveCall, !self.intentionalDisconnect else { return }
-                await self.activateLocalWakeGate()
-            }
         }
         UIApplication.shared.isIdleTimerDisabled = false
         state = .standby
         audioEngine.localWakeOnlyMode = true
         userCaption = ""
         modelCaption = ""
-        statusNote = "Listening for \"Leo\" while media plays"
+        statusNote = "Standalone control active while media plays"
         startInterruptionRecoveryPoller()
     }
 
@@ -881,11 +876,6 @@ final class GeminiLiveClient: ObservableObject {
         localWakeActive = false
         audioEngine.pauseEngineForBackgroundMixHandoff()
         IPhoneControlEngine.shared.keepStandaloneAliveDuringMediaPlayback()
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 200_000_000)
-            guard let self = self, !self.callObserverBridge.hasActiveCall, !self.intentionalDisconnect else { return }
-            await self.activateLocalWakeGate()
-        }
     }
 
     private func handleAudioInterruptionEnded() {
