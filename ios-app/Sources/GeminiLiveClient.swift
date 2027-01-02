@@ -837,24 +837,30 @@ final class GeminiLiveClient: ObservableObject {
         localWakeDetector.stop()
         localWakeActive = false
         // If interrupted by media playback (Instagram Reels / YouTube / Spotify — NOT a cellular call),
-        // hand off to silent `.mixWithOthers` keepalive so LocalDevVPN `/ws/iphone-standalone` stays live in background!
+        // hand off to `.playAndRecord + .mixWithOthers` keepalive AND keep Always-Listen wake word active
+        // so Sir can say "Leo, pause" / "Leo, next song" even while a song/video is playing!
         if !callObserverBridge.hasActiveCall {
             audioEngine.pauseEngineForBackgroundMixHandoff()
             IPhoneControlEngine.shared.keepStandaloneAliveDuringMediaPlayback()
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard let self = self, !self.callObserverBridge.hasActiveCall, !self.intentionalDisconnect else { return }
+                await self.activateLocalWakeGate()
+            }
         }
         UIApplication.shared.isIdleTimerDisabled = false
         state = .standby
         audioEngine.localWakeOnlyMode = true
         userCaption = ""
         modelCaption = ""
-        statusNote = "Paused while video/call is active"
+        statusNote = "Listening for \"Leo\" while media plays"
         startInterruptionRecoveryPoller()
     }
 
     /// Called WHILE LEO IS STILL IN FOREGROUND right before switching to another app (Instagram, YouTube, Spotify, etc.)
-    /// or transitioning to `.inactive` in standby: tears down the non-mixing `.voiceChat` audio engine and hands off
-    /// to `.playback + .mixWithOthers` silent keepalive BEFORE iOS moves Leo to background, so media playback in
-    /// other apps NEVER interrupts or suspends `/ws/iphone-standalone`!
+    /// or transitioning to `.inactive` in standby: switches to `.playAndRecord + .mixWithOthers` (mode `.default`)
+    /// so YouTube/Spotify/Reels play cleanly WITHOUT interrupting Leo, while BOTH `/ws/iphone-standalone` AND
+    /// Always-Listen "Leo" wake word stay 100% live in the background!
     func handOffAudioForBackgroundStandaloneRelay(forceForMediaApp: Bool = false) {
         guard !callObserverBridge.hasActiveCall else { return }
         guard IPhoneControlEngine.shared.hasPairingFile else { return }
@@ -875,6 +881,11 @@ final class GeminiLiveClient: ObservableObject {
         localWakeActive = false
         audioEngine.pauseEngineForBackgroundMixHandoff()
         IPhoneControlEngine.shared.keepStandaloneAliveDuringMediaPlayback()
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            guard let self = self, !self.callObserverBridge.hasActiveCall, !self.intentionalDisconnect else { return }
+            await self.activateLocalWakeGate()
+        }
     }
 
     private func handleAudioInterruptionEnded() {
