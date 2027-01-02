@@ -1393,9 +1393,9 @@ final class IPhoneControlEngine: ObservableObject {
     }
 
     private nonisolated static let warmSessionLock = NSLock()
-    private nonisolated static var warmSession = WarmLoopbackSession()
+    private nonisolated(unsafe) static var warmSession = WarmLoopbackSession()
     /// Retains abandoned wedged sessions so `deinit` never frees raw C pointers still in use by a hung C call.
-    private nonisolated static var abandonedSessions: [WarmLoopbackSession] = []
+    private nonisolated(unsafe) static var abandonedSessions: [WarmLoopbackSession] = []
 
     private nonisolated static func replaceWedgedWarmSession() {
         warmSessionLock.lock()
