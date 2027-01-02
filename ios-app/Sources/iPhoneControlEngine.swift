@@ -196,6 +196,9 @@ final class IPhoneControlEngine: ObservableObject {
                 }
             }
             q.async {
+                #if IDEVICE_FFI_ENABLED
+                let sessionAtStart = Self.currentWarmSessionRef()
+                #endif
                 let res = work()
                 lock.lock()
                 let shouldResume = !finished
@@ -203,6 +206,10 @@ final class IPhoneControlEngine: ObservableObject {
                 lock.unlock()
                 if shouldResume {
                     continuation.resume(returning: res)
+                } else {
+                    #if IDEVICE_FFI_ENABLED
+                    Self.reapFinishedAbandonedSession(sessionAtStart)
+                    #endif
                 }
             }
         }
@@ -525,7 +532,7 @@ final class IPhoneControlEngine: ObservableObject {
                 let base = baseUrlRaw
                     .replacingOccurrences(of: "https://", with: "wss://")
                     .replacingOccurrences(of: "http://", with: "ws://")
-                var qs = "vpn=1&v=7.8.10"
+                var qs = "vpn=1&v=7.8.11"
                 if let tok = tokenOpt,
                    let enc = tok.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
                     qs += "&leo_token=\(enc)"
@@ -553,7 +560,7 @@ final class IPhoneControlEngine: ObservableObject {
                 let hello: [String: Any] = [
                     "type": "hello",
                     "vpnReady": true,
-                    "appVersion": "7.8.10",
+                    "appVersion": "7.8.11",
                     "installedApps": Array(Self.bundleIdMap.keys).sorted()
                 ]
                 if let hd = try? JSONSerialization.data(withJSONObject: hello),
@@ -780,7 +787,7 @@ final class IPhoneControlEngine: ObservableObject {
             let vpnOk = await LocalDevVPNProbe.checkConnected(timeoutMs: 350)
             return [
                 "ok": vpnOk,
-                "version": "7.8.10-standalone",
+                "version": "7.8.11-standalone",
                 "connected": vpnOk,
                 "conn": "LocalDevVPN-10.7.0.1",
                 "cursorX": cursorX,
@@ -1290,7 +1297,7 @@ final class IPhoneControlEngine: ObservableObject {
 
     private func captureSingleFrameOverLoopback() async -> Data? {
         let pairingPath = PairingFileStore.shared.pairingFileURL.path
-        return await runOnWorkerWithWatchdog(timeoutSec: 7.5, fallback: nil) {
+        return await runOnWorkerWithWatchdog(timeoutSec: 10.5, fallback: nil) {
             #if IDEVICE_FFI_ENABLED
             return Self.ffiCaptureScreenshot(pairingPath: pairingPath)
             #else
@@ -1301,7 +1308,7 @@ final class IPhoneControlEngine: ObservableObject {
 
     private func launchAppOverLoopback(bundleId: String) async -> (ok: Bool, error: String?) {
         let pairingPath = PairingFileStore.shared.pairingFileURL.path
-        return await runOnWorkerWithWatchdog(timeoutSec: 8.5, fallback: (false, "10.7.0.1 worker timed out and self-healed — retry now")) {
+        return await runOnWorkerWithWatchdog(timeoutSec: 11.0, fallback: (false, "10.7.0.1 worker timed out and self-healed — retry now")) {
             #if IDEVICE_FFI_ENABLED
             return Self.ffiLaunchApp(pairingPath: pairingPath, bundleId: bundleId)
             #else
@@ -1344,7 +1351,7 @@ final class IPhoneControlEngine: ObservableObject {
         let cy = cursorY
         let rawText = text ?? ""
         let pairingPath = PairingFileStore.shared.pairingFileURL.path
-        return await runOnWorkerWithWatchdog(timeoutSec: 8.5, fallback: (false, "10.7.0.1 HID worker timed out and self-healed — retry now")) {
+        return await runOnWorkerWithWatchdog(timeoutSec: 10.5, fallback: (false, "10.7.0.1 HID worker timed out and self-healed — retry now")) {
             #if IDEVICE_FFI_ENABLED
             return Self.ffiRunDirectHid(
                 pairingPath: pairingPath,
@@ -1391,10 +1398,33 @@ final class IPhoneControlEngine: ObservableObject {
     /// Retains abandoned wedged sessions so `deinit` never frees raw C pointers still in use by a hung C call.
     private nonisolated(unsafe) static var abandonedSessions: [WarmLoopbackSession] = []
 
+    private nonisolated static func currentWarmSessionRef() -> WarmLoopbackSession {
+        warmSessionLock.lock()
+        defer { warmSessionLock.unlock() }
+        return warmSession
+    }
+
+    private nonisolated static func reapFinishedAbandonedSession(_ session: WarmLoopbackSession) {
+        warmSessionLock.lock()
+        let wasAbandoned = abandonedSessions.contains { $0 === session }
+        if wasAbandoned {
+            abandonedSessions.removeAll { $0 === session }
+        }
+        warmSessionLock.unlock()
+        if wasAbandoned {
+            session.teardown()
+        }
+    }
+
     private nonisolated static func replaceWedgedWarmSession() {
         warmSessionLock.lock()
         abandonedSessions.append(warmSession)
-        if abandonedSessions.count > 8 { abandonedSessions.removeFirst() }
+        if abandonedSessions.count > 2 {
+            let oldest = abandonedSessions.removeFirst()
+            warmSessionLock.unlock()
+            oldest.teardown()
+            warmSessionLock.lock()
+        }
         warmSession = WarmLoopbackSession()
         warmSessionLock.unlock()
     }
