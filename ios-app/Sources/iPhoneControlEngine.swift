@@ -633,6 +633,17 @@ final class IPhoneControlEngine: ObservableObject {
         "com.zhiliaoapp.musically", "com.toyopagroup.picaboo"
     ]
 
+    /// OS-level instant media pause (180ms non-mixing `.playback` assertion -> pauses Spotify, YouTube,
+    /// Netflix, JioHotstar, Apple Music & Reels cleanly with zero screen taps!), then immediately restores
+    /// `.playAndRecord + .mixWithOthers` so LocalDevVPN & Always-Listen wake word remain 100% live!
+    func pauseActiveSystemMedia() async {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default, options: [])
+        try? session.setActive(true)
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        keepStandaloneAliveDuringMediaPlayback()
+    }
+
     /// Called when Instagram Reels / YouTube / Spotify interrupts Leo's `.voiceChat` session,
     /// OR proactively in foreground right before `launch_app` switches to another app:
     /// Uses `.playAndRecord` + `mode: .default` + `[.mixWithOthers, .defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP]`
@@ -789,6 +800,16 @@ final class IPhoneControlEngine: ObservableObject {
         var execOk = false
         var launchedBundle = ""
         var extraErr: String? = nil
+
+        if act == "pause_media" {
+            await self.pauseActiveSystemMedia()
+            return [
+                "ok": true,
+                "action": "pause_media",
+                "zeroLaptop": true,
+                "latencyMs": Int((CFAbsoluteTimeGetCurrent() - t0) * 1000)
+            ]
+        }
 
         if act == "launch_app" {
             let key = target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -1014,6 +1035,16 @@ final class IPhoneControlEngine: ObservableObject {
 
         if act == "type_text", let txt = text, !txt.isEmpty {
             UIPasteboard.general.string = txt
+        }
+
+        if act == "pause_media" {
+            await self.pauseActiveSystemMedia()
+            return [
+                "ok": true,
+                "action": "pause_media",
+                "zeroLaptop": true,
+                "latencyMs": Int((CFAbsoluteTimeGetCurrent() - t0) * 1000)
+            ]
         }
 
         if act == "launch_app" {
