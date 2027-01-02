@@ -331,6 +331,7 @@ final class IPhoneControlEngine: ObservableObject {
     func prewarmLoopbackTunnel() {
         guard hasPairingFile else { return }
         let pairingPath = PairingFileStore.shared.pairingFileURL.path
+        let q = self.workerQueue
         Task.detached(priority: .utility) { [weak self] in
             let vpnOk = await LocalDevVPNProbe.checkConnected(timeoutMs: 350)
             await MainActor.run {
@@ -338,7 +339,7 @@ final class IPhoneControlEngine: ObservableObject {
             }
             guard vpnOk else { return }
             await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                self?.workerQueue.async {
+                q.async {
                     #if IDEVICE_FFI_ENABLED
                     _ = Self.ensureWarmLoopbackSession(pairingPath: pairingPath)
                     #endif
@@ -850,12 +851,13 @@ final class IPhoneControlEngine: ObservableObject {
         var extraErr: String? = nil
 
         if act == "pause_media" {
+            let pauseStart = CFAbsoluteTimeGetCurrent()
             await self.pauseActiveSystemMedia()
             return [
                 "ok": true,
                 "action": "pause_media",
                 "zeroLaptop": true,
-                "latencyMs": Int((CFAbsoluteTimeGetCurrent() - t0) * 1000)
+                "latencyMs": Int((CFAbsoluteTimeGetCurrent() - pauseStart) * 1000)
             ]
         }
 
@@ -1086,12 +1088,13 @@ final class IPhoneControlEngine: ObservableObject {
         }
 
         if act == "pause_media" {
+            let pauseStart = CFAbsoluteTimeGetCurrent()
             await self.pauseActiveSystemMedia()
             return [
                 "ok": true,
                 "action": "pause_media",
                 "zeroLaptop": true,
-                "latencyMs": Int((CFAbsoluteTimeGetCurrent() - t0) * 1000)
+                "latencyMs": Int((CFAbsoluteTimeGetCurrent() - pauseStart) * 1000)
             ]
         }
 
