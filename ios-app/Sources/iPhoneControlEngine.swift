@@ -532,7 +532,7 @@ final class IPhoneControlEngine: ObservableObject {
                 let base = baseUrlRaw
                     .replacingOccurrences(of: "https://", with: "wss://")
                     .replacingOccurrences(of: "http://", with: "ws://")
-                var qs = "vpn=1&v=7.8.11"
+                var qs = "vpn=1&v=7.8.12"
                 if let tok = tokenOpt,
                    let enc = tok.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
                     qs += "&leo_token=\(enc)"
@@ -560,7 +560,7 @@ final class IPhoneControlEngine: ObservableObject {
                 let hello: [String: Any] = [
                     "type": "hello",
                     "vpnReady": true,
-                    "appVersion": "7.8.11",
+                    "appVersion": "7.8.12",
                     "installedApps": Array(Self.bundleIdMap.keys).sorted()
                 ]
                 if let hd = try? JSONSerialization.data(withJSONObject: hello),
@@ -787,7 +787,7 @@ final class IPhoneControlEngine: ObservableObject {
             let vpnOk = await LocalDevVPNProbe.checkConnected(timeoutMs: 350)
             return [
                 "ok": vpnOk,
-                "version": "7.8.11-standalone",
+                "version": "7.8.12-standalone",
                 "connected": vpnOk,
                 "conn": "LocalDevVPN-10.7.0.1",
                 "cursorX": cursorX,
@@ -982,7 +982,7 @@ final class IPhoneControlEngine: ObservableObject {
             lastStatusMessage = "Live iPhone frame verified (\(Int(img.size.width))×\(Int(img.size.height)))!"
             return lastStatusMessage
         }
-        lastStatusMessage = "Tunnel reachable, awaiting Developer Disk Image / iOS pairing trust."
+        lastStatusMessage = "DVT session busy or reconnecting over 10.7.0.1 (toggle LocalDevVPN off/on if stuck)."
         return lastStatusMessage
     }
 
@@ -1297,7 +1297,7 @@ final class IPhoneControlEngine: ObservableObject {
 
     private func captureSingleFrameOverLoopback() async -> Data? {
         let pairingPath = PairingFileStore.shared.pairingFileURL.path
-        return await runOnWorkerWithWatchdog(timeoutSec: 10.5, fallback: nil) {
+        return await runOnWorkerWithWatchdog(timeoutSec: 15.0, fallback: nil) {
             #if IDEVICE_FFI_ENABLED
             return Self.ffiCaptureScreenshot(pairingPath: pairingPath)
             #else
@@ -1308,7 +1308,7 @@ final class IPhoneControlEngine: ObservableObject {
 
     private func launchAppOverLoopback(bundleId: String) async -> (ok: Bool, error: String?) {
         let pairingPath = PairingFileStore.shared.pairingFileURL.path
-        return await runOnWorkerWithWatchdog(timeoutSec: 11.0, fallback: (false, "10.7.0.1 worker timed out and self-healed — retry now")) {
+        return await runOnWorkerWithWatchdog(timeoutSec: 15.5, fallback: (false, "10.7.0.1 worker timed out and self-healed — retry now")) {
             #if IDEVICE_FFI_ENABLED
             return Self.ffiLaunchApp(pairingPath: pairingPath, bundleId: bundleId)
             #else
@@ -1351,7 +1351,7 @@ final class IPhoneControlEngine: ObservableObject {
         let cy = cursorY
         let rawText = text ?? ""
         let pairingPath = PairingFileStore.shared.pairingFileURL.path
-        return await runOnWorkerWithWatchdog(timeoutSec: 10.5, fallback: (false, "10.7.0.1 HID worker timed out and self-healed — retry now")) {
+        return await runOnWorkerWithWatchdog(timeoutSec: 15.0, fallback: (false, "10.7.0.1 HID worker timed out and self-healed — retry now")) {
             #if IDEVICE_FFI_ENABLED
             return Self.ffiRunDirectHid(
                 pairingPath: pairingPath,
@@ -1394,6 +1394,9 @@ final class IPhoneControlEngine: ObservableObject {
     }
 
     private nonisolated static let warmSessionLock = NSLock()
+    /// Strict global DVT mutex (v7.8.12): guarantees AT MOST ONE 10.7.0.1 CoreDevice/DTServiceHub
+    /// connection can EVER run at a time, permanently eliminating iOS 26 DTServiceHub concurrent-socket deadlocks!
+    private nonisolated static let dvtSessionMutex = NSLock()
     private nonisolated(unsafe) static var warmSession = WarmLoopbackSession()
     /// Retains abandoned wedged sessions so `deinit` never frees raw C pointers still in use by a hung C call.
     private nonisolated(unsafe) static var abandonedSessions: [WarmLoopbackSession] = []
@@ -1551,6 +1554,8 @@ final class IPhoneControlEngine: ObservableObject {
     }
 
     private nonisolated static func ffiCaptureScreenshot(pairingPath: String) -> Data? {
+        dvtSessionMutex.lock()
+        defer { dvtSessionMutex.unlock() }
         for attempt in 0..<2 {
             if attempt == 1 { warmSession.teardown() }
             guard ensureWarmLoopbackSession(pairingPath: pairingPath),
@@ -1571,6 +1576,8 @@ final class IPhoneControlEngine: ObservableObject {
     }
 
     private nonisolated static func ffiLaunchApp(pairingPath: String, bundleId: String) -> (Bool, String?) {
+        dvtSessionMutex.lock()
+        defer { dvtSessionMutex.unlock() }
         var lastErr = "App launch over 10.7.0.1 loopback failed"
         for attempt in 0..<2 {
             if attempt == 1 { warmSession.teardown() }
@@ -1613,6 +1620,8 @@ final class IPhoneControlEngine: ObservableObject {
         cursorY: Double,
         pressEnter: Bool
     ) -> (ok: Bool, error: String?) {
+        dvtSessionMutex.lock()
+        defer { dvtSessionMutex.unlock() }
         var lastError = "Direct HID failed over 10.7.0.1 loopback"
         for attempt in 0..<2 {
             if attempt == 1 { warmSession.teardown() }

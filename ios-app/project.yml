@@ -30,8 +30,8 @@ targets:
       path: Info.plist
       properties:
         CFBundleDisplayName: Leo
-        CFBundleShortVersionString: "7.8.11"
-        CFBundleVersion: "52"
+        CFBundleShortVersionString: "7.8.12"
+        CFBundleVersion: "53"
         UIUserInterfaceStyle: Dark
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
