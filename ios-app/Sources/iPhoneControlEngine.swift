@@ -158,7 +158,55 @@ final class IPhoneControlEngine: ObservableObject {
     private var isExecutingCommand: Bool = false
     private var idleAutoStopDeadline: CFAbsoluteTime = 0
     private nonisolated static let sharedCIContext = CIContext(options: [.useSoftwareRenderer: false])
-    private let workerQueue = DispatchQueue(label: "com.praveen.leo.idevice.worker", qos: .userInitiated)
+    private var workerQueue = DispatchQueue(label: "com.praveen.leo.idevice.worker.0", qos: .userInitiated)
+    private var workerGeneration: Int = 0
+
+    /// Anti-deadlock watchdog (v7.8.9): if an upstream C FFI connect (`core_device_proxy_connect` /
+    /// `remote_server_connect_rsd`) ever wedges `workerQueue` on a stale 10.7.0.1 socket, abandons
+    /// the wedged queue after `timeoutSec` and swaps to a brand-new `workerQueue` + fresh `WarmLoopbackSession`
+    /// so Leo NEVER freezes indefinitely until app restart!
+    private func runOnWorkerWithWatchdog<T>(
+        timeoutSec: Double = 7.5,
+        fallback: T,
+        _ work: @escaping () -> T
+    ) async -> T {
+        let q = self.workerQueue
+        let gen = self.workerGeneration
+        return await withCheckedContinuation { continuation in
+            let lock = NSLock()
+            var finished = false
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + timeoutSec) { [weak self] in
+                lock.lock()
+                let shouldTimeout = !finished
+                if shouldTimeout { finished = true }
+                lock.unlock()
+                if shouldTimeout {
+                    Task { @MainActor [weak self] in
+                        guard let self = self, self.workerGeneration == gen else { return }
+                        self.workerGeneration += 1
+                        self.workerQueue = DispatchQueue(
+                            label: "com.praveen.leo.idevice.worker.\(self.workerGeneration)",
+                            qos: .userInitiated
+                        )
+                        #if IDEVICE_FFI_ENABLED
+                        Self.replaceWedgedWarmSession()
+                        #endif
+                    }
+                    continuation.resume(returning: fallback)
+                }
+            }
+            q.async {
+                let res = work()
+                lock.lock()
+                let shouldResume = !finished
+                if shouldResume { finished = true }
+                lock.unlock()
+                if shouldResume {
+                    continuation.resume(returning: res)
+                }
+            }
+        }
+    }
 
     // Friendly app name -> exact iPhone 13 (India App Store + Apple native) bundle IDs for instant standalone launch_app
     static let bundleIdMap: [String: String] = [
@@ -1248,27 +1296,23 @@ final class IPhoneControlEngine: ObservableObject {
 
     private func captureSingleFrameOverLoopback() async -> Data? {
         let pairingPath = PairingFileStore.shared.pairingFileURL.path
-        return await withCheckedContinuation { continuation in
-            workerQueue.async {
-                #if IDEVICE_FFI_ENABLED
-                continuation.resume(returning: Self.ffiCaptureScreenshot(pairingPath: pairingPath))
-                #else
-                continuation.resume(returning: nil)
-                #endif
-            }
+        return await runOnWorkerWithWatchdog(timeoutSec: 7.5, fallback: nil) {
+            #if IDEVICE_FFI_ENABLED
+            return Self.ffiCaptureScreenshot(pairingPath: pairingPath)
+            #else
+            return nil
+            #endif
         }
     }
 
     private func launchAppOverLoopback(bundleId: String) async -> (ok: Bool, error: String?) {
         let pairingPath = PairingFileStore.shared.pairingFileURL.path
-        return await withCheckedContinuation { continuation in
-            workerQueue.async {
-                #if IDEVICE_FFI_ENABLED
-                continuation.resume(returning: Self.ffiLaunchApp(pairingPath: pairingPath, bundleId: bundleId))
-                #else
-                continuation.resume(returning: (false, "idevice FFI not linked in this build"))
-                #endif
-            }
+        return await runOnWorkerWithWatchdog(timeoutSec: 8.5, fallback: (false, "10.7.0.1 worker timed out and self-healed — retry now")) {
+            #if IDEVICE_FFI_ENABLED
+            return Self.ffiLaunchApp(pairingPath: pairingPath, bundleId: bundleId)
+            #else
+            return (false, "idevice FFI not linked in this build")
+            #endif
         }
     }
 
@@ -1306,23 +1350,20 @@ final class IPhoneControlEngine: ObservableObject {
         let cy = cursorY
         let rawText = text ?? ""
         let pairingPath = PairingFileStore.shared.pairingFileURL.path
-        return await withCheckedContinuation { continuation in
-            workerQueue.async {
-                #if IDEVICE_FFI_ENABLED
-                let res = Self.ffiRunDirectHid(
-                    pairingPath: pairingPath,
-                    action: act,
-                    target: tgt,
-                    text: rawText,
-                    cursorX: cx,
-                    cursorY: cy,
-                    pressEnter: act == "send_message"
-                )
-                continuation.resume(returning: res)
-                #else
-                continuation.resume(returning: (false, "idevice FFI not linked"))
-                #endif
-            }
+        return await runOnWorkerWithWatchdog(timeoutSec: 8.5, fallback: (false, "10.7.0.1 HID worker timed out and self-healed — retry now")) {
+            #if IDEVICE_FFI_ENABLED
+            return Self.ffiRunDirectHid(
+                pairingPath: pairingPath,
+                action: act,
+                target: tgt,
+                text: rawText,
+                cursorX: cx,
+                cursorY: cy,
+                pressEnter: act == "send_message"
+            )
+            #else
+            return (false, "idevice FFI not linked")
+            #endif
         }
     }
 
@@ -1351,7 +1392,18 @@ final class IPhoneControlEngine: ObservableObject {
         deinit { teardown() }
     }
 
-    private nonisolated static let warmSession = WarmLoopbackSession()
+    private nonisolated static let warmSessionLock = NSLock()
+    private nonisolated static var warmSession = WarmLoopbackSession()
+    /// Retains abandoned wedged sessions so `deinit` never frees raw C pointers still in use by a hung C call.
+    private nonisolated static var abandonedSessions: [WarmLoopbackSession] = []
+
+    private nonisolated static func replaceWedgedWarmSession() {
+        warmSessionLock.lock()
+        abandonedSessions.append(warmSession)
+        if abandonedSessions.count > 8 { abandonedSessions.removeFirst() }
+        warmSession = WarmLoopbackSession()
+        warmSessionLock.unlock()
+    }
 
     private nonisolated static func makeLoopbackSockAddr() -> sockaddr_in {
         var addr = sockaddr_in()
