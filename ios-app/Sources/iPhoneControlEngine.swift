@@ -532,7 +532,7 @@ final class IPhoneControlEngine: ObservableObject {
                 let base = baseUrlRaw
                     .replacingOccurrences(of: "https://", with: "wss://")
                     .replacingOccurrences(of: "http://", with: "ws://")
-                var qs = "vpn=1&v=7.8.12"
+                var qs = "vpn=1&v=7.8.13"
                 if let tok = tokenOpt,
                    let enc = tok.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
                     qs += "&leo_token=\(enc)"
@@ -560,7 +560,7 @@ final class IPhoneControlEngine: ObservableObject {
                 let hello: [String: Any] = [
                     "type": "hello",
                     "vpnReady": true,
-                    "appVersion": "7.8.12",
+                    "appVersion": "7.8.13",
                     "installedApps": Array(Self.bundleIdMap.keys).sorted()
                 ]
                 if let hd = try? JSONSerialization.data(withJSONObject: hello),
@@ -787,7 +787,7 @@ final class IPhoneControlEngine: ObservableObject {
             let vpnOk = await LocalDevVPNProbe.checkConnected(timeoutMs: 350)
             return [
                 "ok": vpnOk,
-                "version": "7.8.12-standalone",
+                "version": "7.8.13-standalone",
                 "connected": vpnOk,
                 "conn": "LocalDevVPN-10.7.0.1",
                 "cursorX": cursorX,
@@ -1252,8 +1252,17 @@ final class IPhoneControlEngine: ObservableObject {
         let ext = ciImg.extent
         guard ext.width > 10, ext.height > 10 else { return nil }
 
-        let targetWidth: CGFloat = 540
-        let scale = min(1.0, targetWidth / max(ext.width, ext.height))
+        // v7.8.13 Crisp Vision Fix:
+        // Previously divided 540 by max(width, height) (= 2532 on portrait iPhone 13), crushing screenshots
+        // to a blurry 250x540 thumbnail at 0.56 JPEG quality!
+        // Now scales by short side = 585px (exact 0.5x of iPhone 13's 1170x2532 -> razor-sharp 585x1266)
+        // with 1300px long-side safety cap and 0.78 JPEG quality so tiny "Sponsored", "X", "Cancel",
+        // and tab icons are crystal clear (~100 KB, <20ms over Wi-Fi).
+        let targetShortSide: CGFloat = 585
+        let targetLongSideCap: CGFloat = 1300
+        let scaleByShort = targetShortSide / min(ext.width, ext.height)
+        let scaleByLong = targetLongSideCap / max(ext.width, ext.height)
+        let scale = min(1.0, min(scaleByShort, scaleByLong))
         let scaled = scale < 0.99 ? ciImg.transformed(by: CGAffineTransform(scaleX: scale, y: scale)) : ciImg
 
         guard let cgImg = Self.sharedCIContext.createCGImage(scaled, from: scaled.extent) else { return nil }
@@ -1261,7 +1270,7 @@ final class IPhoneControlEngine: ObservableObject {
 
         let outData = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(outData, "public.jpeg" as CFString, 1, nil) else { return nil }
-        let opts: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.56]
+        let opts: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.78]
         CGImageDestinationAddImage(dest, cgImg, opts as CFDictionary)
         guard CGImageDestinationFinalize(dest) else { return nil }
         return (outData as Data, hash)
